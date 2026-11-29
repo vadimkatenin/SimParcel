@@ -107,9 +107,15 @@ struct ContentView: View {
 private struct SimulatorBar: View {
     @Environment(AppModel.self) private var model
 
-    var body: some View {
-        @Bindable var model = model
+    private enum PickerCenter: AlignmentID {
+        static func defaultValue(in context: ViewDimensions) -> CGFloat {
+            context[VerticalAlignment.center]
+        }
+    }
 
+    private static let pickerCenter = VerticalAlignment(PickerCenter.self)
+
+    var body: some View {
         HStack(spacing: 12) {
             Image(systemName: symbolName)
                 .font(.system(size: 20, weight: .regular))
@@ -118,6 +124,16 @@ private struct SimulatorBar: View {
                 .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .accessibilityHidden(true)
 
+            controls
+        }
+        .labelStyle(.iconOnly)
+        .controlSize(.large)
+    }
+
+    private var controls: some View {
+        @Bindable var model = model
+
+        return HStack(alignment: Self.pickerCenter, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 if model.devices.isEmpty {
                     Text(model.isRefreshing ? "Looking for simulators…" : "No simulators")
@@ -172,6 +188,7 @@ private struct SimulatorBar: View {
                     .labelsHidden()
                     .fixedSize(horizontal: false, vertical: true)
                     .disabled(model.isBusy)
+                    .alignmentGuide(Self.pickerCenter) { $0[VerticalAlignment.center] }
 
                     TargetStateLabel()
                 }
@@ -200,8 +217,6 @@ private struct SimulatorBar: View {
             .keyboardShortcut("r")
             .disabled(model.isBusy)
         }
-        .labelStyle(.iconOnly)
-        .controlSize(.large)
     }
 
     private var symbolName: String {
