@@ -241,8 +241,8 @@ struct RunningSimulatorsView: View {
         switch action {
         case .open:
             run { [onDismiss] model in
-                await model.openManagedSimulator(device)
-                if device.isBooted, !model.hasPanelFailure(on: device) {
+                let opened = await model.openManagedSimulator(device)
+                if opened, device.isBooted {
                     onDismiss?()
                 }
             }

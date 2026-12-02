@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 
 @MainActor
@@ -54,21 +55,107 @@ struct AppModelTests {
         #expect(model.managedRunningDevices.count == 1)
     }
 
-    @Test func pollRequestedDuringARefreshReadsAgain() async throws {
-        let service = ServiceStub(devices: [try SimulatorFixtures.device(in: .standard, isBooted: false)])
+    @Test(.timeLimit(.minutes(1)))
+    func pendingPollSurvivesCancellationOfItsFirstCaller() async throws {
+        let stopped = try SimulatorFixtures.device(in: .standard, isBooted: false)
+        let running = try SimulatorFixtures.device(in: .standard)
+        let service = ServiceStub(devices: [stopped])
         let model = AppModel(simulatorService: service, selectionStore: SelectionStore(""))
-        await service.holdNextInventory()
-        let firstPoll = Task {
+        await releasingInventoryOnCancellation(service) {
+            await service.holdNextInventory()
+            let firstPoll = Task {
+                await model.pollSimulators()
+            }
+
+            await waitUntilHeld(service)
+            await service.replaceDevices([running])
             await model.pollSimulators()
+            firstPoll.cancel()
+            await service.releaseInventory()
+            await firstPoll.value
         }
 
-        await waitUntilHeld(service)
-        await service.replaceDevices([try SimulatorFixtures.device(in: .standard)])
-        await model.pollSimulators()
-        await service.releaseInventory()
-        await firstPoll.value
+        #expect(model.managedRunningDevices.map(\.id) == [running.id])
+    }
 
-        #expect(model.managedRunningDevices.count == 1)
+    @Test(.timeLimit(.minutes(1)))
+    func externalChangeDuringExplicitRefreshUpdatesRunningDevices() async throws {
+        let stopped = try SimulatorFixtures.device(in: .standard, isBooted: false)
+        let running = try SimulatorFixtures.device(in: .standard)
+        let service = ServiceStub(devices: [stopped])
+        let (changes, continuation) = AsyncStream.makeStream(of: Void.self)
+        let model = AppModel(
+            simulatorService: service,
+            selectionStore: SelectionStore(stopped.id),
+            launchHistory: LaunchHistory(),
+            changeObserver: ChangeStub(stream: changes)
+        )
+        let follower = Task {
+            await model.followSimulatorChanges()
+        }
+
+        defer {
+            continuation.finish()
+            follower.cancel()
+        }
+
+        await waitForInventory(model) { $0.hasLoadedRunningSimulators }
+        await releasingInventoryOnCancellation(service) {
+            await service.holdNextInventory()
+            let refresh = Task {
+                await model.refreshDevices()
+            }
+
+            await waitUntilHeld(service)
+            await service.replaceDevices([running])
+            continuation.yield()
+            continuation.finish()
+            await follower.value
+            await service.releaseInventory()
+            await refresh.value
+        }
+
+        await waitForInventory(model) { !$0.managedRunningDevices.isEmpty }
+        #expect(model.managedRunningDevices.map(\.id) == [running.id])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func panelOpenReportsItsOwnOutcomeWhenAnotherRowCopiesAnIdentifier() async throws {
+        let target = try SimulatorFixtures.device(in: .standard)
+        let other = try SimulatorFixtures.device(in: .previews)
+        let service = ServiceStub(devices: [target, other])
+        let model = AppModel(
+            simulatorService: service,
+            selectionStore: SelectionStore(target.id),
+            launchHistory: LaunchHistory(),
+            clipboardWriter: ClipboardStub()
+        )
+        await model.refreshDevices()
+        await service.failOpening(true)
+        await releasingInventoryOnCancellation(service) {
+            await service.holdNextInventory()
+            let open = Task {
+                await model.openManagedSimulator(target)
+            }
+
+            await waitUntilHeld(service)
+            await service.holdNextInventory()
+            await service.releaseInventory()
+            await waitUntilHeld(service)
+            model.copyIdentifier(of: other)
+            await service.releaseInventory()
+
+            #expect(await open.value == false)
+            #expect(model.simulatorPanelStatusDeviceID == target.id)
+            #expect(model.simulatorPanelStatus == .failure(
+                String(localized: "simulators.management.openDeviceError"),
+                detail: "Could not open Device Hub."
+            ))
+        }
+
+        await service.failOpening(false)
+        #expect(await model.openManagedSimulator(target))
+        #expect(await service.shownIDs == [target.id])
     }
 
     @Test func rowResultStaysOnItsDeviceWhenAnotherRowActsMeanwhile() async throws {
@@ -452,8 +539,36 @@ struct AppModelTests {
     }
 
     private func waitUntilHeld(_ service: ServiceStub) async {
-        while await !service.isHoldingInventory {
+        while !Task.isCancelled, await !service.isHoldingInventory {
             await Task.yield()
+        }
+    }
+
+    private func releasingInventoryOnCancellation(_ service: ServiceStub, operation: () async -> Void) async {
+        await withTaskCancellationHandler(operation: operation) {
+            Task {
+                await service.cancelHeldInventory()
+            }
+        }
+    }
+
+    private func waitForInventory(_ model: AppModel, until isReady: (AppModel) -> Bool) async {
+        while !Task.isCancelled {
+            let (updates, continuation) = AsyncStream.makeStream(of: Void.self)
+            let ready = withObservationTracking {
+                isReady(model)
+            } onChange: {
+                continuation.yield()
+                continuation.finish()
+            }
+
+            if ready {
+                continuation.finish()
+                return
+            }
+
+            var iterator = updates.makeAsyncIterator()
+            _ = await iterator.next()
         }
     }
 
@@ -474,16 +589,24 @@ struct AppModelTests {
     }
 
     private struct ChangeStub: SimulatorChangeObserving {
-        let changeCount: Int
+        let stream: AsyncStream<Void>
 
-        func changes() -> AsyncStream<Void> {
+        init(stream: AsyncStream<Void>) {
+            self.stream = stream
+        }
+
+        init(changeCount: Int) {
             let (changes, continuation) = AsyncStream.makeStream(of: Void.self)
             for _ in 0..<changeCount {
                 continuation.yield()
             }
 
             continuation.finish()
-            return changes
+            stream = changes
+        }
+
+        func changes() -> AsyncStream<Void> {
+            stream
         }
     }
 
@@ -516,6 +639,7 @@ struct AppModelTests {
         private(set) var erasedIDs: [String] = []
         private(set) var inventoryReads = 0
         private var holdsNextInventory = false
+        private var inventoryHoldCancelled = false
         private var heldInventory: CheckedContinuation<Void, Never>?
 
         var isHoldingInventory: Bool {
@@ -549,12 +673,18 @@ struct AppModelTests {
 
         /// The next read keeps the devices it saw until `releaseInventory()`.
         func holdNextInventory() {
-            holdsNextInventory = true
+            holdsNextInventory = !inventoryHoldCancelled
         }
 
         func releaseInventory() {
             heldInventory?.resume()
             heldInventory = nil
+        }
+
+        func cancelHeldInventory() {
+            inventoryHoldCancelled = true
+            holdsNextInventory = false
+            releaseInventory()
         }
 
         func simulatorApplication() async throws -> SimulatorApplication {

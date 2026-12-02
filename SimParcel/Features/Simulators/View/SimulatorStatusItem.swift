@@ -5,7 +5,8 @@ import SwiftUI
 final class SimulatorStatusItem: NSObject, NSPopoverDelegate {
     private let popover = NSPopover()
     private var item: NSStatusItem?
-    private var makePanel: (() -> NSViewController)?
+    private var makePanel: ((UUID) -> NSViewController)?
+    private var panelPresentationID: UUID?
     private var localEventMonitor: Any?
     private var outsideClickMonitor: Any?
     private var followTask: Task<Void, Never>?
@@ -22,6 +23,7 @@ final class SimulatorStatusItem: NSObject, NSPopoverDelegate {
         openSettings: @escaping () -> Void
     ) {
         if !isVisible {
+            panelPresentationID = nil
             popover.performClose(nil)
             removeEventMonitors()
             followTask?.cancel()
@@ -53,7 +55,7 @@ final class SimulatorStatusItem: NSObject, NSPopoverDelegate {
             await model?.followSimulatorChanges()
         }
 
-        makePanel = { [weak self] in
+        makePanel = { [weak self] presentationID in
             let panel = RunningSimulatorsView(
                 onOpenWindow: {
                     self?.closeAndRun(openMainWindow)
@@ -61,8 +63,12 @@ final class SimulatorStatusItem: NSObject, NSPopoverDelegate {
                 onOpenSettings: {
                     self?.closeAndRun(openSettings)
                 },
-                onDismiss: {
-                    self?.popover.performClose(nil)
+                onDismiss: { [weak self] in
+                    guard let self, panelPresentationID == presentationID else {
+                        return
+                    }
+
+                    popover.performClose(nil)
                 }
             )
             .environment(model)
@@ -95,6 +101,7 @@ final class SimulatorStatusItem: NSObject, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
+        panelPresentationID = nil
         removeEventMonitors()
         item?.button?.highlight(false)
         popover.contentViewController = nil
@@ -105,7 +112,9 @@ final class SimulatorStatusItem: NSObject, NSPopoverDelegate {
         if popover.isShown {
             popover.performClose(nil)
         } else if let button = item?.button, button.window != nil, let makePanel {
-            let panel = makePanel()
+            let presentationID = UUID()
+            panelPresentationID = presentationID
+            let panel = makePanel(presentationID)
             popover.contentViewController = panel
             popover.contentSize = panel.view.fittingSize
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)

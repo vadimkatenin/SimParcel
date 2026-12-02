@@ -89,7 +89,7 @@ final class AppModel {
     private var lastKnownStandardDevices: [SimulatorDevice] = []
     private var lastKnownCanvasDevices: [SimulatorDevice] = []
     @ObservationIgnored private var inventoryRevision = 0
-    @ObservationIgnored private var isPollingSimulators = false
+    @ObservationIgnored private var simulatorPollTask: Task<Void, Never>?
     @ObservationIgnored private var isPollRequested = false
     private static let preferredPanelDeviceCount = 5
 
@@ -335,14 +335,6 @@ final class AppModel {
         presentedPage = nil
     }
 
-    func hasPanelFailure(on device: SimulatorDevice) -> Bool {
-        guard simulatorPanelStatusDeviceID == device.id, case .failure = simulatorPanelStatus else {
-            return false
-        }
-
-        return true
-    }
-
     /// Starting, receiving the clipboard, or shutting down.
     func isWorking(on device: SimulatorDevice) -> Bool {
         workingSimulatorID == device.id || stoppingSimulatorIDs.contains(device.id)
@@ -370,6 +362,7 @@ final class AppModel {
         let statusAtStart = status
         defer {
             isRefreshing = false
+            startPendingSimulatorPoll()
         }
 
         do {
@@ -409,35 +402,14 @@ final class AppModel {
             && (device.isBooted || (device.deviceSet == .standard && device.isShutdown))
     }
 
-    /// Refreshes the panel without changing the enabled state of actions.
-    /// A call during a refresh queues one more read.
+    /// Queues an inventory read that can finish after its caller is cancelled.
     func pollSimulators() async {
-        guard !isPollingSimulators else {
-            isPollRequested = true
+        guard !Task.isCancelled else {
             return
         }
 
-        guard !isBusy else {
-            return
-        }
-
-        isPollingSimulators = true
-        defer {
-            isPollingSimulators = false
-        }
-
-        if simulatorApplication == nil {
-            simulatorApplication = try? await simulatorService.simulatorApplication()
-        }
-
-        repeat {
-            isPollRequested = false
-            let revision = inventoryRevision
-            let inventory = await simulatorService.deviceInventory()
-            if !Task.isCancelled, !isBusy, inventoryRevision == revision {
-                updateDeviceInventory(inventory)
-            }
-        } while isPollRequested && !Task.isCancelled && !isBusy
+        isPollRequested = true
+        await startPendingSimulatorPoll()?.value
     }
 
     /// Refreshes immediately and follows external device changes until the management panel closes.
@@ -456,8 +428,9 @@ final class AppModel {
 
     /// Runs until the task is cancelled.
     func followSimulatorChanges() async {
+        let changes = changeObserver.changes()
         await pollSimulators()
-        for await _ in changeObserver.changes() {
+        for await _ in changes {
             await pollSimulators()
         }
     }
@@ -476,6 +449,7 @@ final class AppModel {
         defer {
             isShuttingDown = false
             stoppingSimulatorIDs = []
+            startPendingSimulatorPoll()
         }
 
         await refreshRunningSimulators()
@@ -513,13 +487,14 @@ final class AppModel {
         }
     }
 
-    /// Opens the standard simulator chosen in the panel, without changing the send queue's destination.
-    func openManagedSimulator(_ device: SimulatorDevice) async {
+    /// Returns whether the open command succeeded for this request.
+    @discardableResult
+    func openManagedSimulator(_ device: SimulatorDevice) async -> Bool {
         guard device.deviceSet == .standard else {
-            return
+            return false
         }
 
-        await withManagedSimulator(device, failure: String(localized: "simulators.management.openDeviceError")) { current in
+        return await withManagedSimulator(device, failure: String(localized: "simulators.management.openDeviceError")) { current in
             try await simulatorService.show(current)
         }
     }
@@ -759,6 +734,7 @@ final class AppModel {
         defer {
             isSending = false
             sendingItemID = nil
+            startPendingSimulatorPoll()
         }
 
         if targets.count == 1, let device = targets.first {
@@ -843,6 +819,7 @@ final class AppModel {
         isSending = true
         defer {
             isSending = false
+            startPendingSimulatorPoll()
         }
 
         if !device.isBooted {
@@ -859,6 +836,47 @@ final class AppModel {
         await refreshDevices(preservingStatus: true)
     }
 
+    @discardableResult
+    private func startPendingSimulatorPoll() -> Task<Void, Never>? {
+        guard isPollRequested, !isBusy, simulatorPollTask == nil else {
+            return nil
+        }
+
+        let task = Task { [weak self] in
+            guard let self else {
+                return
+            }
+
+            await pollPendingSimulatorInventory()
+        }
+
+        simulatorPollTask = task
+        return task
+    }
+
+    private func pollPendingSimulatorInventory() async {
+        defer {
+            simulatorPollTask = nil
+        }
+
+        while isPollRequested && !isBusy {
+            isPollRequested = false
+            let revision = inventoryRevision
+            let application = simulatorApplication == nil ? try? await simulatorService.simulatorApplication() : nil
+            let inventory = await simulatorService.deviceInventory()
+            guard !isBusy, inventoryRevision == revision else {
+                isPollRequested = true
+                continue
+            }
+
+            if let application, simulatorApplication == nil {
+                simulatorApplication = application
+            }
+
+            updateDeviceInventory(inventory)
+        }
+    }
+
     private func refreshRunningSimulators() async {
         inventoryRevision += 1
         let inventory = await simulatorService.deviceInventory()
@@ -869,13 +887,14 @@ final class AppModel {
         updateDeviceInventory(inventory)
     }
 
+    @discardableResult
     private func withManagedSimulator(
         _ device: SimulatorDevice,
         failure: String,
         operation: (SimulatorDevice) async throws -> Void
-    ) async {
+    ) async -> Bool {
         guard canUseSimulator(device) else {
-            return
+            return false
         }
 
         workingSimulatorID = device.id
@@ -884,6 +903,7 @@ final class AppModel {
         simulatorPanelStatusDeviceID = device.id
         defer {
             workingSimulatorID = nil
+            startPendingSimulatorPoll()
         }
 
         await refreshRunningSimulators()
@@ -891,18 +911,26 @@ final class AppModel {
               let current = devices.first(where: { $0.id == device.id }),
               current.isBooted || (current.deviceSet == .standard && current.isShutdown) else {
             setPanelStatus(.failure(String(localized: "simulators.management.deviceUnavailable"), detail: device.label), for: device)
-            return
+            return false
         }
 
+        let failureDetail: String?
         do {
             try await operation(current)
+            failureDetail = nil
         } catch is CancellationError {
-            return
+            return false
         } catch {
-            setPanelStatus(.failure(failure, detail: error.localizedDescription), for: device)
+            failureDetail = error.localizedDescription
         }
 
         await refreshRunningSimulators()
+        if let failureDetail {
+            setPanelStatus(.failure(failure, detail: failureDetail), for: device)
+            return false
+        }
+
+        return !Task.isCancelled
     }
 
     /// Always set together: another row's action can finish meanwhile.

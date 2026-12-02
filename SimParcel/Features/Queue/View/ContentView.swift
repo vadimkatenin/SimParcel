@@ -175,8 +175,12 @@ struct ContentView: View {
 // MARK: - Simulator
 
 private struct SimulatorBar: View {
+    private struct ManagementPresentation: Identifiable {
+        let id = UUID()
+    }
+
     @Environment(AppModel.self) private var model
-    @State private var isManagementPresented = false
+    @State private var managementPresentation: ManagementPresentation?
 
     private enum PickerCenter: AlignmentID {
         static func defaultValue(in context: ViewDimensions) -> CGFloat {
@@ -278,7 +282,7 @@ private struct SimulatorBar: View {
             .disabled(!model.canShowSelectedDevice)
 
             Button {
-                isManagementPresented.toggle()
+                managementPresentation = managementPresentation == nil ? ManagementPresentation() : nil
             } label: {
                 Label {
                     Text("simulators.management.title")
@@ -287,11 +291,13 @@ private struct SimulatorBar: View {
                 }
             }
             .help("simulators.management.title")
-            .popover(isPresented: $isManagementPresented, arrowEdge: .bottom) {
-                RunningSimulatorsView {
-                    isManagementPresented = false
-                }
-                    .environment(model)
+            .popover(item: $managementPresentation, arrowEdge: .bottom) { presentation in
+                RunningSimulatorsView(onDismiss: {
+                    if managementPresentation?.id == presentation.id {
+                        managementPresentation = nil
+                    }
+                })
+                .environment(model)
             }
 
             Button {
