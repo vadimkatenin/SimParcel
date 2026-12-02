@@ -14,6 +14,10 @@ final class SimulatorStatusItem: NSObject, NSPopoverDelegate {
     private static let mouseDownEvents: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
     private static let escapeKeyCode: UInt16 = 53
 
+    var isInstalled: Bool {
+        item?.button != nil && item?.isVisible == true
+    }
+
     /// Builds a new panel on each open, so polling stops when it closes.
     /// While visible, follows device changes to show the running count.
     func setVisible(

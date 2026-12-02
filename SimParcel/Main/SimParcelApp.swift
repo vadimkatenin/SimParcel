@@ -6,6 +6,7 @@ struct SimParcelApp: App {
     @Environment(\.openWindow) private var openWindow
     @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
     @AppStorage(AppPreferenceKey.showsMenuBarItem) private var showsMenuBarItem = true
+    @AppStorage(AppPreferenceKey.hidesDockIcon) private var hidesDockIcon = false
     @State private var model = AppModel()
     @State private var statusItem = SimulatorStatusItem()
 
@@ -19,10 +20,16 @@ struct SimParcelApp: App {
     var body: some Scene {
         Window("SimParcel", id: "main") {
             ContentView()
-                .modifier(SimulatorStatusInstallation(statusItem: statusItem, isVisible: showsMenuBarItem))
+                .modifier(SimulatorStatusInstallation(
+                    appDelegate: appDelegate,
+                    statusItem: statusItem,
+                    showsMenuBarItem: showsMenuBarItem,
+                    hidesDockIcon: hidesDockIcon
+                ))
                 .environment(model)
                 .onAppear { [weak model] in
                     appDelegate.model = model
+                    appDelegate.showDockIcon()
                 }
         }
         .defaultSize(width: 640, height: 580)
@@ -58,27 +65,51 @@ struct SimParcelApp: App {
 }
 
 private struct SimulatorStatusInstallation: ViewModifier {
+    private enum IconConfiguration: Equatable {
+        case dockOnly
+        case dockAndMenuBar
+        case hideDockWhenClosed
+    }
+
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
 
+    let appDelegate: AppDelegate
     let statusItem: SimulatorStatusItem
-    let isVisible: Bool
+    let showsMenuBarItem: Bool
+    let hidesDockIcon: Bool
+
+    private var iconConfiguration: IconConfiguration {
+        guard showsMenuBarItem else {
+            return .dockOnly
+        }
+
+        return hidesDockIcon ? .hideDockWhenClosed : .dockAndMenuBar
+    }
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: isVisible, initial: true) { [weak statusItem, weak model] _, visible in
-                guard let model else {
+            .onChange(of: iconConfiguration, initial: true) { [weak appDelegate, weak statusItem, weak model] _, configuration in
+                guard let appDelegate, let statusItem, let model else {
                     return
                 }
 
-                statusItem?.setVisible(
-                    visible,
+                guard configuration == .hideDockWhenClosed || appDelegate.showDockIcon() else {
+                    return
+                }
+
+                appDelegate.statusItem = statusItem
+                appDelegate.hidesDockIconWhenClosed = configuration == .hideDockWhenClosed
+                statusItem.setVisible(
+                    configuration != .dockOnly,
                     model: model,
-                    openMainWindow: {
+                    openMainWindow: { [weak appDelegate] in
+                        appDelegate?.showDockIcon()
                         NSApp.activate()
                         openWindow(id: "main")
                     },
-                    openSettings: { [weak model] in
+                    openSettings: { [weak appDelegate, weak model] in
+                        appDelegate?.showDockIcon()
                         model?.showSettings()
                         NSApp.activate()
                         openWindow(id: "main")
