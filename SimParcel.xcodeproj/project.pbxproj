@@ -13,6 +13,7 @@
 		117329C75EA0341241C6D6CE /* PushPayload.swift in Sources */ = {isa = PBXBuildFile; fileRef = B749FC93DD884336CB06C334 /* PushPayload.swift */; };
 		18AC76E7E33F0BB792641E24 /* SimulatorAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A75E088733A807789E09F35 /* SimulatorAppearance.swift */; };
 		1A43474F3BD1943723B45A26 /* SimulatorServicing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55CC39C76767282E59FB5DD /* SimulatorServicing.swift */; };
+		1BF86C0B8E2E25F22F852CC7 /* SimulatorDeviceWatcherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48E9C81198EF58BC5034D559 /* SimulatorDeviceWatcherTests.swift */; };
 		1F466663BC9487DF4500BCDE /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = B5863479F7CFBC353A506100 /* AppIcon.icon */; };
 		23E9279EC3C1845BC638F9A0 /* AppPreferenceKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4817062E2BB1221E6A6D0C1D /* AppPreferenceKey.swift */; };
 		2430495B811462ECA6BFF714 /* ClipboardWriting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CAEE65FD60E520873B57E2A /* ClipboardWriting.swift */; };
@@ -94,6 +95,7 @@
 		2BCA5CB6100897ED77BB1FFB /* ContentView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		415D642A4A256D685972E270 /* SimulatorRuntime.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SimulatorRuntime.swift; sourceTree = "<group>"; };
 		4817062E2BB1221E6A6D0C1D /* AppPreferenceKey.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AppPreferenceKey.swift; sourceTree = "<group>"; };
+		48E9C81198EF58BC5034D559 /* SimulatorDeviceWatcherTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SimulatorDeviceWatcherTests.swift; sourceTree = "<group>"; };
 		49DB4251BDC0A79D75D298E9 /* SimulatorRuntimeGroup.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SimulatorRuntimeGroup.swift; sourceTree = "<group>"; };
 		55DC92A0236CAE76725A6AB2 /* SimParcelApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SimParcelApp.swift; sourceTree = "<group>"; };
 		595A0C6787476245E7070569 /* ItemKind.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ItemKind.swift; sourceTree = "<group>"; };
@@ -301,6 +303,7 @@
 				A2000000000000000000000C /* QueueItemTests.swift */,
 				A2000000000000000000000B /* SimulatorListTests.swift */,
 				A2000000000000000000000F /* SimulatorServiceTests.swift */,
+				48E9C81198EF58BC5034D559 /* SimulatorDeviceWatcherTests.swift */,
 			);
 			path = SimParcelTests;
 			sourceTree = "<group>";
@@ -586,6 +589,7 @@
 				9AFB18651F9E304BB51368C6 /* ClipboardWriting.swift in Sources */,
 				C090057F3692DD9B81A4BF28 /* SystemClipboard.swift in Sources */,
 				C7434A36C1319128CDA037EB /* SimulatorDeviceWatcher.swift in Sources */,
+				1BF86C0B8E2E25F22F852CC7 /* SimulatorDeviceWatcherTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

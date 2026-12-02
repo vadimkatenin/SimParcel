@@ -54,6 +54,44 @@ struct AppModelTests {
         #expect(model.managedRunningDevices.count == 1)
     }
 
+    @Test func pollRequestedDuringARefreshReadsAgain() async throws {
+        let service = ServiceStub(devices: [try SimulatorFixtures.device(in: .standard, isBooted: false)])
+        let model = AppModel(simulatorService: service, selectionStore: SelectionStore(""))
+        await service.holdNextInventory()
+        let firstPoll = Task {
+            await model.pollSimulators()
+        }
+
+        await waitUntilHeld(service)
+        await service.replaceDevices([try SimulatorFixtures.device(in: .standard)])
+        await model.pollSimulators()
+        await service.releaseInventory()
+        await firstPoll.value
+
+        #expect(model.managedRunningDevices.count == 1)
+    }
+
+    @Test func rowResultStaysOnItsDeviceWhenAnotherRowActsMeanwhile() async throws {
+        let target = try SimulatorFixtures.device(in: .standard)
+        let other = try SimulatorFixtures.device(in: .previews)
+        let service = ServiceStub(devices: [target, other])
+        let model = AppModel(simulatorService: service, selectionStore: SelectionStore(target.id), clipboardWriter: ClipboardStub())
+        await model.refreshDevices()
+        await service.holdNextInventory()
+        let link = try #require(URL(string: "https://example.com"))
+        let paste = Task {
+            await model.pasteClipboard(.urls([link]), to: target)
+        }
+
+        await waitUntilHeld(service)
+        model.copyIdentifier(of: other)
+        await service.releaseInventory()
+        await paste.value
+
+        #expect(model.simulatorPanelStatusDeviceID == target.id)
+        #expect(model.simulatorPanelStatus == .success(String(localized: "simulators.management.linkOpened")))
+    }
+
     @Test func rowActionsCopyToClipboardAndToggleAppearance() async throws {
         let device = try SimulatorFixtures.device(in: .standard)
         let service = ServiceStub(devices: [device])
@@ -71,6 +109,7 @@ struct AppModelTests {
 
         model.copyIdentifier(of: device)
         #expect(clipboard.text == device.udid)
+        #expect(model.clipboardWriteCount == 2)
         #expect(model.simulatorPanelStatus == .success(String(localized: "simulators.management.udidCopied")))
     }
 
@@ -205,6 +244,16 @@ struct AppModelTests {
         #expect(!model.asksForPreferences)
         #expect(history.hasCompletedSetup)
         #expect(makeModel(history).presentedPage == nil)
+    }
+
+    @Test func welcomeReturnsWhenQuitBeforeFinishing() {
+        let history = LaunchHistory()
+        #expect(makeModel(history).presentedPage == .welcome)
+
+        let relaunch = LaunchHistory(seenWhatsNewID: history.seenWhatsNewID, hasUsedEarlierVersion: true)
+        let model = makeModel(relaunch)
+        #expect(model.presentedPage == .welcome)
+        #expect(model.asksForPreferences)
     }
 
     @Test func showsWhatsNewWithPreferencesToUpgradingUsersOnce() {
@@ -402,6 +451,12 @@ struct AppModelTests {
         }
     }
 
+    private func waitUntilHeld(_ service: ServiceStub) async {
+        while await !service.isHoldingInventory {
+            await Task.yield()
+        }
+    }
+
     private func makeModel(_ history: LaunchHistory) -> AppModel {
         AppModel(simulatorService: ServiceStub(devices: []), selectionStore: SelectionStore(""), launchHistory: history)
     }
@@ -460,6 +515,12 @@ struct AppModelTests {
         private(set) var shownIDs: [String] = []
         private(set) var erasedIDs: [String] = []
         private(set) var inventoryReads = 0
+        private var holdsNextInventory = false
+        private var heldInventory: CheckedContinuation<Void, Never>?
+
+        var isHoldingInventory: Bool {
+            heldInventory != nil
+        }
 
         init(devices: [SimulatorDevice]) {
             self.devices = devices
@@ -473,10 +534,27 @@ struct AppModelTests {
             let previews: Result<[SimulatorDevice], Error> = previewListingFails
                 ? .failure(SimulatorServiceError.invalidResponse)
                 : .success(devices.filter { $0.deviceSet == .previews && $0.isBooted })
+            if holdsNextInventory {
+                holdsNextInventory = false
+                await withCheckedContinuation { continuation in
+                    heldInventory = continuation
+                }
+            }
+
             return SimulatorDeviceSet.Inventory(
                 standard: standard,
                 previews: previews
             )
+        }
+
+        /// The next read keeps the devices it saw until `releaseInventory()`.
+        func holdNextInventory() {
+            holdsNextInventory = true
+        }
+
+        func releaseInventory() {
+            heldInventory?.resume()
+            heldInventory = nil
         }
 
         func simulatorApplication() async throws -> SimulatorApplication {

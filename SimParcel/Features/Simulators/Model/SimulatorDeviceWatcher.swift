@@ -5,9 +5,16 @@ import Foundation
 struct SimulatorDeviceWatcher: SimulatorChangeObserving {
     private final class Sink: Sendable {
         let continuation: AsyncStream<Void>.Continuation
+        /// Resolved paths with a trailing slash.
+        let folderPrefixes: [String]
 
-        init(continuation: AsyncStream<Void>.Continuation) {
+        init(continuation: AsyncStream<Void>.Continuation, folderPrefixes: [String]) {
             self.continuation = continuation
+            self.folderPrefixes = folderPrefixes
+        }
+
+        func reports(_ path: String) -> Bool {
+            path.hasSuffix("/device.plist") && folderPrefixes.contains { path.hasPrefix($0) }
         }
     }
 
@@ -29,11 +36,13 @@ struct SimulatorDeviceWatcher: SimulatorChangeObserving {
         ]
     }
 
-    /// Ends at once when no device set exists yet.
+    /// Watches the nearest existing parent, so a device set created later is still seen.
     func changes() -> AsyncStream<Void> {
         let (changes, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
-        let paths = folders.map(\.path).filter { FileManager.default.fileExists(atPath: $0) }
-        let sink = Unmanaged.passRetained(Sink(continuation: continuation))
+        let watched = folders.map(Self.watchedLocation)
+        let paths = Array(Set(watched.map(\.root)))
+        let prefixes = watched.map { $0.folder.hasSuffix("/") ? $0.folder : $0.folder + "/" }
+        let sink = Unmanaged.passRetained(Sink(continuation: continuation, folderPrefixes: prefixes))
         var context = FSEventStreamContext(
             version: 0,
             info: sink.toOpaque(),
@@ -48,12 +57,14 @@ struct SimulatorDeviceWatcher: SimulatorChangeObserving {
 
         let callback: FSEventStreamCallback = { _, info, _, eventPaths, _, _ in
             guard let info,
-                  let paths = Unmanaged<CFArray>.fromOpaque(eventPaths).takeUnretainedValue() as? [String],
-                  paths.contains(where: { $0.hasSuffix("/device.plist") }) else {
+                  let paths = Unmanaged<CFArray>.fromOpaque(eventPaths).takeUnretainedValue() as? [String] else {
                 return
             }
 
-            Unmanaged<Sink>.fromOpaque(info).takeUnretainedValue().continuation.yield()
+            let sink = Unmanaged<Sink>.fromOpaque(info).takeUnretainedValue()
+            if paths.contains(where: sink.reports) {
+                sink.continuation.yield()
+            }
         }
 
         let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents)
@@ -82,5 +93,27 @@ struct SimulatorDeviceWatcher: SimulatorChangeObserving {
         }
 
         return changes
+    }
+
+    /// Resolved the way FSEvents reports paths (`/private/var`, not `/var`).
+    private static func watchedLocation(of folder: URL) -> (root: String, folder: String) {
+        var root = folder.standardizedFileURL
+        var missingComponents: [String] = []
+        while !FileManager.default.fileExists(atPath: root.path), root.pathComponents.count > 1 {
+            missingComponents.insert(root.lastPathComponent, at: 0)
+            root = root.deletingLastPathComponent()
+        }
+
+        let resolvedPath = realpath(root.path, nil).map { pointer in
+            defer {
+                free(pointer)
+            }
+
+            return String(cString: pointer)
+        }
+
+        let resolvedRoot = URL(fileURLWithPath: resolvedPath ?? root.path, isDirectory: true)
+        let resolvedFolder = missingComponents.reduce(resolvedRoot) { $0.appendingPathComponent($1, isDirectory: true) }
+        return (resolvedRoot.path, resolvedFolder.path)
     }
 }

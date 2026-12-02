@@ -65,10 +65,8 @@ struct RunningSimulatorsView: View {
         .task { [weak model] in
             await model?.monitorRunningSimulators()
         }
-        .task {
-            if clipboard == nil {
-                clipboard = await QueueClipboard.preview()
-            }
+        .task(id: model.clipboardWriteCount) {
+            clipboard = await QueueClipboard.preview()
         }
         .onDisappear { [weak model] in
             model?.clearSimulatorPanelFeedback()
@@ -204,6 +202,7 @@ struct RunningSimulatorsView: View {
                         canUse: model.canUseSimulator(device),
                         canToggle: device.isBooted ? model.canShutDownSimulator(device) : model.canUseSimulator(device),
                         isWorking: model.isWorking(on: device),
+                        showTitle: showTitle,
                         onAction: { action in
                             perform(action, on: device)
                         }
@@ -212,6 +211,10 @@ struct RunningSimulatorsView: View {
                 }
             }
         }
+    }
+
+    private var showTitle: String {
+        model.simulatorApplication?.showTitle ?? String(localized: "simulators.management.bringToFrontButton")
     }
 
     private func subtitle(for device: SimulatorDevice, among shown: [SimulatorDevice]) -> String {
@@ -237,12 +240,11 @@ struct RunningSimulatorsView: View {
     private func perform(_ action: DeviceRowAction, on device: SimulatorDevice) {
         switch action {
         case .open:
-            if device.isBooted {
-                onDismiss?()
-            }
-
-            run { model in
+            run { [onDismiss] model in
                 await model.openManagedSimulator(device)
+                if device.isBooted, !model.hasPanelFailure(on: device) {
+                    onDismiss?()
+                }
             }
         case .paste:
             let contents = QueueClipboard.snapshot()
@@ -495,6 +497,7 @@ private struct DeviceRow: View {
     let canUse: Bool
     let canToggle: Bool
     let isWorking: Bool
+    let showTitle: String
     let onAction: (DeviceRowAction) -> Void
 
     private enum ViewMetrics {
@@ -519,7 +522,13 @@ private struct DeviceRow: View {
 
                 toggleButton
 
-                DeviceActionsMenu(device: device, canUse: canUse, isEmphasized: isHovered, onAction: onAction)
+                DeviceActionsMenu(
+                    device: device,
+                    canUse: canUse,
+                    showTitle: showTitle,
+                    isEmphasized: isHovered,
+                    onAction: onAction
+                )
             }
         }
         .padding(.horizontal, ViewMetrics.horizontalPadding)
@@ -614,6 +623,7 @@ private struct DeviceRow: View {
 private struct DeviceActionsMenu: View {
     let device: SimulatorDevice
     let canUse: Bool
+    let showTitle: String
     let isEmphasized: Bool
     let onAction: (DeviceRowAction) -> Void
 
@@ -651,7 +661,7 @@ private struct DeviceActionsMenu: View {
     @ViewBuilder
     private var runningActions: some View {
         if device.deviceSet == .standard {
-            Button("simulators.management.bringToFrontButton", systemImage: "macwindow") {
+            Button(showTitle, systemImage: "macwindow") {
                 onAction(.open)
             }
             .disabled(!canUse)

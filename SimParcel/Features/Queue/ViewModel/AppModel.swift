@@ -65,6 +65,8 @@ final class AppModel {
     private(set) var hasLoadedRunningSimulators = false
     /// Set while the erase confirmation shows.
     private(set) var deviceToErase: SimulatorDevice?
+    /// Increases each time a row action writes to the clipboard.
+    private(set) var clipboardWriteCount = 0
     private(set) var simulatorShutdownError: SimulatorManagementError?
     private(set) var sendingItemID: QueueItem.ID?
     private(set) var completedSteps = 0
@@ -88,6 +90,7 @@ final class AppModel {
     private var lastKnownCanvasDevices: [SimulatorDevice] = []
     @ObservationIgnored private var inventoryRevision = 0
     @ObservationIgnored private var isPollingSimulators = false
+    @ObservationIgnored private var isPollRequested = false
     private static let preferredPanelDeviceCount = 5
 
     var selectedDeviceID: String {
@@ -295,8 +298,10 @@ final class AppModel {
         self.clipboardWriter = clipboardWriter
         selectedDeviceID = selectionStore.selectedSimulatorID
         asksForPreferences = !launchHistory.hasCompletedSetup
-        if !launchHistory.hasCompletedSetup && !launchHistory.hasUsedEarlierVersion {
+        let startedWelcome = launchHistory.seenWhatsNewID == Self.whatsNewID
+        if !launchHistory.hasCompletedSetup && (!launchHistory.hasUsedEarlierVersion || startedWelcome) {
             presentedPage = .welcome
+            launchHistory.seenWhatsNewID = Self.whatsNewID
         } else if launchHistory.seenWhatsNewID != Self.whatsNewID {
             presentedPage = .whatsNew
         }
@@ -328,6 +333,14 @@ final class AppModel {
         }
 
         presentedPage = nil
+    }
+
+    func hasPanelFailure(on device: SimulatorDevice) -> Bool {
+        guard simulatorPanelStatusDeviceID == device.id, case .failure = simulatorPanelStatus else {
+            return false
+        }
+
+        return true
     }
 
     /// Starting, receiving the clipboard, or shutting down.
@@ -397,8 +410,14 @@ final class AppModel {
     }
 
     /// Refreshes the panel without changing the enabled state of actions.
+    /// A call during a refresh queues one more read.
     func pollSimulators() async {
-        guard !isBusy, !isPollingSimulators else {
+        guard !isPollingSimulators else {
+            isPollRequested = true
+            return
+        }
+
+        guard !isBusy else {
             return
         }
 
@@ -407,11 +426,18 @@ final class AppModel {
             isPollingSimulators = false
         }
 
-        let revision = inventoryRevision
-        let inventory = await simulatorService.deviceInventory()
-        if !Task.isCancelled, !isBusy, inventoryRevision == revision {
-            updateDeviceInventory(inventory)
+        if simulatorApplication == nil {
+            simulatorApplication = try? await simulatorService.simulatorApplication()
         }
+
+        repeat {
+            isPollRequested = false
+            let revision = inventoryRevision
+            let inventory = await simulatorService.deviceInventory()
+            if !Task.isCancelled, !isBusy, inventoryRevision == revision {
+                updateDeviceInventory(inventory)
+            }
+        } while isPollRequested && !Task.isCancelled && !isBusy
     }
 
     /// Refreshes immediately and follows external device changes until the management panel closes.
@@ -506,7 +532,8 @@ final class AppModel {
         await withManagedSimulator(device, failure: String(localized: "simulators.management.screenshotFailure")) { current in
             let png = try await simulatorService.screenshot(of: current)
             clipboardWriter.copyImage(png: png)
-            simulatorPanelStatus = .success(String(localized: "simulators.management.screenshotCopied"))
+            clipboardWriteCount += 1
+            setPanelStatus(.success(String(localized: "simulators.management.screenshotCopied")), for: current)
         }
     }
 
@@ -517,17 +544,18 @@ final class AppModel {
 
         await withManagedSimulator(device, failure: String(localized: "simulators.management.appearanceFailure")) { current in
             let appearance = try await simulatorService.toggleAppearance(of: current)
-            simulatorPanelStatus = .success(appearance == .dark
+            let message = appearance == .dark
                 ? String(localized: "simulators.management.darkAppearanceOn")
-                : String(localized: "simulators.management.lightAppearanceOn"))
+                : String(localized: "simulators.management.lightAppearanceOn")
+            setPanelStatus(.success(message), for: current)
         }
     }
 
     func copyIdentifier(of device: SimulatorDevice) {
         clipboardWriter.copy(device.udid)
+        clipboardWriteCount += 1
         simulatorShutdownError = nil
-        simulatorPanelStatus = .success(String(localized: "simulators.management.udidCopied"))
-        simulatorPanelStatusDeviceID = device.id
+        setPanelStatus(.success(String(localized: "simulators.management.udidCopied")), for: device)
     }
 
     func requestErase(of device: SimulatorDevice) {
@@ -559,7 +587,7 @@ final class AppModel {
                 try await simulatorService.show(current)
             }
 
-            simulatorPanelStatus = .success(String(localized: "simulators.management.erased"))
+            setPanelStatus(.success(String(localized: "simulators.management.erased")), for: current)
         }
     }
 
@@ -571,14 +599,13 @@ final class AppModel {
 
         guard let clipboard else {
             simulatorShutdownError = nil
-            simulatorPanelStatus = .info(String(localized: "simulators.management.nothingToPaste"))
-            simulatorPanelStatusDeviceID = device.id
+            setPanelStatus(.info(String(localized: "simulators.management.nothingToPaste")), for: device)
             return
         }
 
         await withManagedSimulator(device, failure: String(localized: "simulators.management.pasteFailure")) { current in
             guard current.isBooted else {
-                simulatorPanelStatus = .failure(String(localized: "simulators.management.deviceUnavailable"), detail: current.label)
+                setPanelStatus(.failure(String(localized: "simulators.management.deviceUnavailable"), detail: current.label), for: current)
                 return
             }
 
@@ -603,7 +630,7 @@ final class AppModel {
             }
 
             guard !items.isEmpty else {
-                simulatorPanelStatus = .info(String(localized: "simulators.management.nothingToPaste"))
+                setPanelStatus(.info(String(localized: "simulators.management.nothingToPaste")), for: current)
                 return
             }
 
@@ -618,9 +645,10 @@ final class AppModel {
             }
 
             if failures.isEmpty {
-                simulatorPanelStatus = .success(Self.pasteSuccessMessage(for: Set(items.map(\.kind))))
+                setPanelStatus(.success(Self.pasteSuccessMessage(for: Set(items.map(\.kind)))), for: current)
             } else {
-                simulatorPanelStatus = .failure(String(localized: "simulators.management.pasteFailure"), detail: failures.joined(separator: "\n"))
+                let detail = failures.joined(separator: "\n")
+                setPanelStatus(.failure(String(localized: "simulators.management.pasteFailure"), detail: detail), for: current)
             }
         }
     }
@@ -862,7 +890,7 @@ final class AppModel {
         guard !Task.isCancelled,
               let current = devices.first(where: { $0.id == device.id }),
               current.isBooted || (current.deviceSet == .standard && current.isShutdown) else {
-            simulatorPanelStatus = .failure(String(localized: "simulators.management.deviceUnavailable"), detail: device.label)
+            setPanelStatus(.failure(String(localized: "simulators.management.deviceUnavailable"), detail: device.label), for: device)
             return
         }
 
@@ -871,10 +899,16 @@ final class AppModel {
         } catch is CancellationError {
             return
         } catch {
-            simulatorPanelStatus = .failure(failure, detail: error.localizedDescription)
+            setPanelStatus(.failure(failure, detail: error.localizedDescription), for: device)
         }
 
         await refreshRunningSimulators()
+    }
+
+    /// Always set together: another row's action can finish meanwhile.
+    private func setPanelStatus(_ status: Status, for device: SimulatorDevice) {
+        simulatorPanelStatus = status
+        simulatorPanelStatusDeviceID = device.id
     }
 
     private static func pasteSuccessMessage(for kinds: Set<ItemKind>) -> String {

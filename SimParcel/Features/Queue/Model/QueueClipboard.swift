@@ -81,7 +81,7 @@ enum QueueClipboard {
         return nil
     }
 
-    /// Also detects copied web addresses, still without reading the clipboard.
+    /// Also detects copied web addresses; reads the text only before macOS 15.4, which has no paste prompt.
     @MainActor
     static func preview() async -> ClipboardPreview? {
         if let preview = typePreview() {
@@ -92,14 +92,15 @@ enum QueueClipboard {
             return nil
         }
 
+        guard #available(macOS 15.4, *) else {
+            return NSPasteboard.general.string(forType: .string).flatMap(linkURL) == nil ? nil : .link
+        }
+
         return await containsProbableWebURL() ? .link : nil
     }
 
+    @available(macOS 15.4, *)
     private nonisolated static func containsProbableWebURL() async -> Bool {
-        guard #available(macOS 15.4, *) else {
-            return false
-        }
-
         let patterns = try? await NSPasteboard.general.detectedPatterns(for: [\.probableWebURL])
         return patterns?.isEmpty == false
     }
