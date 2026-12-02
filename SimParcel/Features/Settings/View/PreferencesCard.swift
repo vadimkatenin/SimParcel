@@ -82,13 +82,15 @@ struct PreferencesCard: View {
     }
 
     private var loginRow: some View {
-        PreferenceRow(
+        @Bindable var loginItem = loginItem
+
+        return PreferenceRow(
             title: "settings.launchAtLoginToggle",
             description: "settings.launchAtLoginDescription",
             showsDescription: layout == .detailed,
             icon: Image(systemName: "power"),
             tint: .green,
-            isOn: Binding(get: { loginItem.isEnabled }, set: loginItem.setEnabled)
+            isOn: $loginItem.isEnabled
         )
     }
 

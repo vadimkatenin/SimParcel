@@ -23,7 +23,12 @@ final class LoginItemSettings {
     }
 
     var isEnabled: Bool {
-        status == .enabled || needsApproval
+        get {
+            status == .enabled || needsApproval
+        }
+        set {
+            setEnabled(newValue)
+        }
     }
 
     var needsApproval: Bool {
@@ -35,8 +40,7 @@ final class LoginItemSettings {
         status = service.status
     }
 
-    /// Updates macOS login registration and reports the resulting system status.
-    func setEnabled(_ isEnabled: Bool) {
+    private func setEnabled(_ isEnabled: Bool) {
         errorMessage = nil
         do {
             if isEnabled {
