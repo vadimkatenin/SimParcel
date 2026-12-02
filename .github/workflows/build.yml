@@ -1,9 +1,8 @@
 name: Build
 
 on:
-  workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, "feat/**", "fix/**"]
   pull_request:
 
 jobs:
