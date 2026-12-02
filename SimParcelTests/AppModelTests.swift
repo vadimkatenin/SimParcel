@@ -3,6 +3,197 @@ import Testing
 
 @MainActor
 struct AppModelTests {
+    @Test func panelPasteTargetsOneDeviceWithoutChangingQueueOrSelection() async throws {
+        let standard = try SimulatorFixtures.device(in: .standard)
+        let preview = try SimulatorFixtures.device(in: .previews)
+        let service = ServiceStub(devices: [standard, preview])
+        let selection = SelectionStore(standard.id)
+        let model = AppModel(simulatorService: service, selectionStore: selection)
+        await model.refreshDevices()
+        await model.addLink("https://example.com/already-in-queue")
+        let originalQueue = model.items
+
+        let clipboardLink = try #require(URL(string: "https://example.com/pasted"))
+        await model.pasteClipboard(.urls([clipboardLink]), to: preview)
+
+        #expect(await service.deliveryIDs == [preview.id])
+        #expect(await service.deliveredURLs == [clipboardLink])
+        #expect(model.items == originalQueue)
+        #expect(selection.selectedSimulatorID == standard.id)
+        #expect(model.simulatorPanelStatus == .success(String(localized: "simulators.management.linkOpened")))
+        #expect(model.simulatorPanelStatusDeviceID == preview.id)
+    }
+
+    @Test func panelPasteReportsEmptyClipboardAndSkipsStoppedSimulators() async throws {
+        let running = try SimulatorFixtures.device(in: .previews)
+        let stopped = try SimulatorFixtures.device(in: .standard, isBooted: false)
+        let service = ServiceStub(devices: [running, stopped])
+        let model = AppModel(simulatorService: service, selectionStore: SelectionStore(stopped.id))
+        await model.refreshDevices()
+
+        await model.pasteClipboard(nil, to: running)
+        #expect(model.simulatorPanelStatus == .info(String(localized: "simulators.management.nothingToPaste")))
+        #expect(model.simulatorPanelStatusDeviceID == running.id)
+
+        let link = try #require(URL(string: "https://example.com"))
+        await model.pasteClipboard(.urls([link]), to: stopped)
+        #expect(await service.deliveryIDs.isEmpty)
+    }
+
+    @Test(arguments: ["lastUsedAt", "lastBootedAt"])
+    func recentPanelDevicesUseLastUsedTimeAndExcludeRunningDevices(timestampKey: String) async throws {
+        let fixture = try SimulatorFixtures.response(for: .standard)
+        let inventory = try #require(JSONSerialization.jsonObject(with: fixture) as? [String: Any])
+        let runtimeGroups = try #require(inventory["devices"] as? [String: [[String: Any]]])
+        let runtime = try #require(runtimeGroups.keys.sorted().first)
+        let devices = try #require(runtimeGroups[runtime])
+        let first = try #require(devices.first)
+        let firstID = try #require(first["udid"] as? String)
+        let running = try SimulatorFixtures.device(in: .previews)
+
+        let response = [
+            "devices": [
+                runtime: [
+                    first.merging(["state": "Shutdown", timestampKey: "2026-10-19T04:03:00.123Z"]) { _, value in value }
+                ]
+            ]
+        ]
+        let parsed = try SimulatorList.parse(JSONSerialization.data(withJSONObject: response))
+        let service = ServiceStub(devices: parsed + [running])
+        let model = AppModel(simulatorService: service, selectionStore: SelectionStore(""))
+        await model.pollSimulators()
+
+        #expect(model.selectedDeviceID.isEmpty)
+        #expect(model.managedRunningDevices.map(\.id) == [running.id])
+        #expect(model.recentlyOpenedSimulators.map(\.id) == [firstID])
+        #expect(!model.isBusy)
+
+        await service.failListing(true)
+        await model.pollSimulators()
+        let recent = try #require(model.recentlyOpenedSimulators.first)
+        #expect(recent.id == firstID)
+        #expect(!model.canUseSimulator(recent))
+    }
+
+    @Test func quitsNewlyBootedDevicesAndRetainsPartialFailures() async throws {
+        let standard = try SimulatorFixtures.device(in: .standard)
+        let preview = try SimulatorFixtures.device(in: .previews)
+        let service = ServiceStub(devices: [standard])
+        let model = AppModel(simulatorService: service, selectionStore: SelectionStore(AppModel.allRunningID))
+        await model.refreshDevices()
+        await service.replaceDevices([standard, preview])
+        await service.failShutdown(of: preview)
+
+        await model.shutdownSimulators()
+
+        #expect(Set(await service.shutdownIDs) == [standard.id, preview.id])
+        #expect(model.managedRunningDevices.map(\.id) == [preview.id])
+        #expect(model.simulatorShutdownError?.failureReason?.contains(preview.udid.suffix(6)) == true)
+        #expect(model.stoppingSimulatorIDs.isEmpty)
+        #expect(!model.isWorking(on: preview))
+        #expect(model.canQuitAllSimulators)
+    }
+
+    @Test func preservesStandardShutdownWhenCanvasInventoryFails() async throws {
+        let standard = try SimulatorFixtures.device(in: .standard)
+        let preview = try SimulatorFixtures.device(in: .previews)
+        let service = ServiceStub(devices: [standard, preview])
+        let model = AppModel(simulatorService: service, selectionStore: SelectionStore(AppModel.allPreviewsID))
+        await model.refreshDevices()
+        await service.failPreviewListing()
+        await model.refreshDevices()
+
+        #expect(!model.runningSimulatorListErrors.isEmpty)
+        #expect(!model.canQuitAllSimulators)
+        #expect(model.canShutDownSimulator(standard))
+        #expect(!model.canShutDownSimulator(preview))
+        #expect(model.targets.isEmpty)
+
+        await model.shutdownSimulators(standard)
+        #expect(await service.shutdownIDs == [standard.id])
+        #expect(model.managedRunningDevices.map(\.id) == [preview.id])
+    }
+
+    @Test func preservesCanvasShutdownWhenStandardInventoryFails() async throws {
+        let standard = try SimulatorFixtures.device(in: .standard)
+        let preview = try SimulatorFixtures.device(in: .previews)
+        let service = ServiceStub(devices: [standard, preview])
+        let model = AppModel(simulatorService: service, selectionStore: SelectionStore(standard.id))
+        await model.refreshDevices()
+        await service.failListing(true)
+        await model.refreshDevices()
+
+        #expect(!model.runningSimulatorListErrors.isEmpty)
+        #expect(!model.canQuitAllSimulators)
+        #expect(!model.canShutDownSimulator(standard))
+        #expect(model.canShutDownSimulator(preview))
+        #expect(model.selectedDeviceID == standard.id)
+
+        await model.shutdownSimulators(preview)
+        #expect(await service.shutdownIDs == [preview.id])
+        #expect(model.managedRunningDevices.map(\.id) == [standard.id])
+    }
+
+    @Test func welcomesNewUsersWithPreferencesAndSkipsCurrentWhatsNew() {
+        let history = LaunchHistory()
+        let model = makeModel(history)
+        #expect(model.presentedPage == .welcome)
+        #expect(model.asksForPreferences)
+
+        model.showSettings()
+        #expect(model.presentedPage == .welcome)
+
+        model.closePage()
+        #expect(model.presentedPage == nil)
+        #expect(!model.asksForPreferences)
+        #expect(history.hasCompletedSetup)
+        #expect(makeModel(history).presentedPage == nil)
+    }
+
+    @Test func showsWhatsNewWithPreferencesToUpgradingUsersOnce() {
+        let history = LaunchHistory(hasUsedEarlierVersion: true)
+        let model = makeModel(history)
+        #expect(model.presentedPage == .whatsNew)
+        #expect(model.asksForPreferences)
+
+        model.closePage()
+        #expect(history.seenWhatsNewID == AppModel.whatsNewID)
+        #expect(history.hasCompletedSetup)
+        #expect(makeModel(history).presentedPage == nil)
+    }
+
+    @Test func laterReleasesShowWhatsNewWithoutAskingForPreferencesAgain() {
+        let history = LaunchHistory(seenWhatsNewID: "earlier-release", hasCompletedSetup: true)
+        let model = makeModel(history)
+        #expect(model.presentedPage == .whatsNew)
+        #expect(!model.asksForPreferences)
+
+        model.closePage()
+        model.toggleSettings()
+        #expect(model.presentedPage == .settings)
+
+        model.toggleSettings()
+        #expect(model.presentedPage == nil)
+        #expect(history.seenWhatsNewID == AppModel.whatsNewID)
+    }
+
+    @Test func clearingPanelFeedbackKeepsInventoryErrors() async throws {
+        let standard = try SimulatorFixtures.device(in: .standard)
+        let service = ServiceStub(devices: [standard])
+        let model = AppModel(simulatorService: service, selectionStore: SelectionStore(standard.id))
+        await model.refreshDevices()
+        await model.pasteClipboard(nil, to: standard)
+        #expect(model.simulatorPanelStatus != .idle)
+
+        await service.failPreviewListing()
+        await model.pollSimulators()
+        model.clearSimulatorPanelFeedback()
+
+        #expect(model.simulatorPanelStatus == .idle)
+        #expect(model.simulatorShutdownError == nil)
+        #expect(model.runningSimulatorListErrors.count == 1)
+    }
+
     @Test func preservesShowFailureAndClearsItAfterSuccessfulRetry() async throws {
         let device = try SimulatorFixtures.device(in: .standard)
         let service = ServiceStub(devices: [device])
@@ -154,23 +345,48 @@ struct AppModelTests {
         }
     }
 
+    private func makeModel(_ history: LaunchHistory) -> AppModel {
+        AppModel(simulatorService: ServiceStub(devices: []), selectionStore: SelectionStore(""), launchHistory: history)
+    }
+
+    private final class LaunchHistory: LaunchHistoryStoring {
+        var seenWhatsNewID: String
+        var hasCompletedSetup: Bool
+        let hasUsedEarlierVersion: Bool
+
+        init(seenWhatsNewID: String = "", hasCompletedSetup: Bool = false, hasUsedEarlierVersion: Bool = false) {
+            self.seenWhatsNewID = seenWhatsNewID
+            self.hasCompletedSetup = hasCompletedSetup
+            self.hasUsedEarlierVersion = hasUsedEarlierVersion
+        }
+    }
+
     private actor ServiceStub: SimulatorServicing {
         private var devices: [SimulatorDevice]
         private var listingFails = false
+        private var previewListingFails = false
         private var openingFails = false
         private var sendingFails = false
+        private var failedShutdownID: SimulatorDevice.ID?
         private(set) var deliveryIDs: [String] = []
+        private(set) var deliveredURLs: [URL] = []
+        private(set) var shutdownIDs: [String] = []
 
         init(devices: [SimulatorDevice]) {
             self.devices = devices
         }
 
-        func availableDevices() async throws -> [SimulatorDevice] {
-            if listingFails {
-                throw SimulatorServiceError.invalidResponse
-            }
-
-            return devices
+        func deviceInventory() async -> SimulatorDeviceSet.Inventory {
+            let standard: Result<[SimulatorDevice], Error> = listingFails
+                ? .failure(SimulatorServiceError.invalidResponse)
+                : .success(devices.filter { $0.deviceSet == .standard })
+            let previews: Result<[SimulatorDevice], Error> = previewListingFails
+                ? .failure(SimulatorServiceError.invalidResponse)
+                : .success(devices.filter { $0.deviceSet == .previews && $0.isBooted })
+            return SimulatorDeviceSet.Inventory(
+                standard: standard,
+                previews: previews
+            )
         }
 
         func simulatorApplication() async throws -> SimulatorApplication {
@@ -185,16 +401,30 @@ struct AppModelTests {
             }
         }
 
+        func shutdown(_ device: SimulatorDevice) async throws {
+            shutdownIDs.append(device.id)
+            if device.id == failedShutdownID {
+                throw SimulatorServiceError.commandFailed("Device is busy.")
+            }
+
+            devices.removeAll { $0.id == device.id }
+        }
+
         func send(_ item: QueueItem, to device: SimulatorDevice) async throws {
             if sendingFails {
                 throw SimulatorServiceError.commandFailed("The link could not be opened.")
             }
 
             deliveryIDs.append(device.id)
+            deliveredURLs.append(contentsOf: item.urls)
         }
 
         func failListing(_ fails: Bool) {
             listingFails = fails
+        }
+
+        func failPreviewListing() {
+            previewListingFails = true
         }
 
         func failOpening(_ fails: Bool) {
@@ -203,6 +433,10 @@ struct AppModelTests {
 
         func failSending(_ fails: Bool) {
             sendingFails = fails
+        }
+
+        func failShutdown(of device: SimulatorDevice) {
+            failedShutdownID = device.id
         }
 
         func replaceDevices(_ devices: [SimulatorDevice]) {

@@ -5,14 +5,74 @@ struct ContentView: View {
     @Environment(AppModel.self) private var model
     @State private var isDropTargeted = false
     @State private var linkText = ""
+    @FocusState private var isQueueFocused: Bool
+
+    private enum ViewMetrics {
+        static let minimumWidth: CGFloat = 560
+        static let minimumHeight: CGFloat = 460
+        static let idealWidth: CGFloat = 640
+        static let idealHeight: CGFloat = 580
+        static let coveredQueueScale: CGFloat = 0.97
+        static let pageInsertionScale: CGFloat = 1.03
+    }
 
     /// Any file can be sent: files that aren't media, contacts, apps or push payloads go to the Files app.
     static let pickableTypes: [UTType] = [.item]
 
     var body: some View {
+        ZStack {
+            parcelQueue
+                .scaleEffect(model.presentedPage == nil ? 1 : ViewMetrics.coveredQueueScale)
+                .disabled(model.presentedPage != nil)
+                .accessibilityHidden(model.presentedPage != nil)
+
+            if let page = model.presentedPage {
+                pageView(page)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .transition(.opacity.combined(with: .scale(scale: ViewMetrics.pageInsertionScale)))
+                    .zIndex(1)
+            }
+        }
+        .animation(.smooth(duration: 0.35), value: model.presentedPage)
+        .toolbar {
+            ToolbarItem {
+                Button { [weak model] in
+                    model?.toggleSettings()
+                } label: {
+                    Label("settings.title", systemImage: "gearshape")
+                        .symbolVariant(model.presentedPage == .settings ? .fill : .none)
+                }
+                .help("settings.title")
+                .disabled(model.isIntroductionPresented)
+                .accessibilityAddTraits(model.presentedPage == .settings ? .isSelected : [])
+            }
+        }
+        .frame(
+            minWidth: ViewMetrics.minimumWidth,
+            idealWidth: ViewMetrics.idealWidth,
+            minHeight: ViewMetrics.minimumHeight,
+            idealHeight: ViewMetrics.idealHeight
+        )
+    }
+
+    @ViewBuilder
+    private func pageView(_ page: AppModel.MainPage) -> some View {
+        switch page {
+        case .settings:
+            SimParcelSettingsView { [weak model] in
+                model?.closePage()
+            }
+        case .welcome, .whatsNew:
+            WhatsNewView(isFirstLaunch: page == .welcome, showsPreferences: model.asksForPreferences) { [weak model] in
+                model?.closePage()
+            }
+        }
+    }
+
+    private var parcelQueue: some View {
         @Bindable var model = model
 
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             SimulatorBar()
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
@@ -29,7 +89,6 @@ struct ContentView: View {
                 .padding(.vertical, 12)
                 .background(.bar)
         }
-        .frame(minWidth: 560, minHeight: 460)
         .dropDestination(for: URL.self) { urls, _ in
             guard !model.isSending else {
                 return false
@@ -58,6 +117,17 @@ struct ContentView: View {
                 model.reportFilePickerError(error)
             }
         }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($isQueueFocused)
+        .onPasteCommand(of: QueueClipboard.pasteableTypes) { _ in
+            Task {
+                await QueueClipboard.paste(into: model)
+            }
+        }
+        .onAppear {
+            isQueueFocused = true
+        }
         .alert("Add Link", isPresented: $model.isLinkPromptPresented) {
             TextField("myapp://path", text: $linkText)
             Button("Add") {
@@ -75,7 +145,7 @@ struct ContentView: View {
             Text("The link opens in the simulator, so you can test web pages, universal links and deep links.")
         }
         .task {
-            await model.refreshDevices()
+            await model.refreshDevices(preservingStatus: true)
         }
     }
 
@@ -106,6 +176,7 @@ struct ContentView: View {
 
 private struct SimulatorBar: View {
     @Environment(AppModel.self) private var model
+    @State private var isManagementPresented = false
 
     private enum PickerCenter: AlignmentID {
         static func defaultValue(in context: ViewDimensions) -> CGFloat {
@@ -207,6 +278,21 @@ private struct SimulatorBar: View {
             .disabled(!model.canShowSelectedDevice)
 
             Button {
+                isManagementPresented.toggle()
+            } label: {
+                Label {
+                    Text("simulators.management.title")
+                } icon: {
+                    Image("MenuBarIcon")
+                }
+            }
+            .help("simulators.management.title")
+            .popover(isPresented: $isManagementPresented, arrowEdge: .bottom) {
+                RunningSimulatorsView()
+                    .environment(model)
+            }
+
+            Button {
                 Task {
                     await model.refreshDevices()
                 }
@@ -258,52 +344,113 @@ private struct TargetStateLabel: View {
 
 private struct EmptyDropZone: View {
     @Environment(AppModel.self) private var model
+    @State private var clipboard: ClipboardPreview?
     let isTargeted: Bool
 
+    private enum ViewMetrics {
+        static let spacing: CGFloat = 18
+        static let textSpacing: CGFloat = 4
+        static let buttonSpacing: CGFloat = 10
+        static let padding: CGFloat = 24
+        static let iconTileSize: CGFloat = 76
+        static let iconTileCornerRadius: CGFloat = 20
+        static let iconFillOpacity = 0.12
+        static let zoneCornerRadius: CGFloat = 18
+        static let targetedFillOpacity = 0.1
+        static let idleFillOpacity = 0.35
+        static let targetedLineWidth: CGFloat = 2
+        static let idleLineWidth: CGFloat = 1.5
+        static let dash: [CGFloat] = [8, 6]
+    }
+
     var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: isTargeted ? "arrow.down.circle.fill" : "photo.stack")
-                .font(.system(size: 44, weight: .light))
-                .foregroundStyle(isTargeted ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                .contentTransition(.symbolEffect(.replace))
-                .accessibilityHidden(true)
+        VStack(spacing: ViewMetrics.spacing) {
+            iconTile
 
-            VStack(spacing: 4) {
-                Text(isTargeted ? "Release to add" : "Drop photos, videos and more")
+            VStack(spacing: ViewMetrics.textSpacing) {
+                Text(isTargeted ? "queue.dropTargetedTitle" : "queue.dropTitle")
                     .font(.title3.weight(.semibold))
+                    .contentTransition(.opacity)
 
-                Text("Apps, push payloads, contacts, links, and any file for the Files app")
+                Text("queue.dropSubtitle")
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
 
-            HStack(spacing: 10) {
-                Button("Choose Files…") {
-                    model.isFilePickerPresented = true
+            HStack(spacing: ViewMetrics.buttonSpacing) {
+                Button { [weak model] in
+                    model?.isFilePickerPresented = true
+                } label: {
+                    Label("queue.chooseFilesButton", systemImage: "folder")
                 }
 
-                Button("Add Link…") {
-                    model.isLinkPromptPresented = true
+                Button { [weak model] in
+                    model?.isLinkPromptPresented = true
+                } label: {
+                    Label("queue.addLinkButton", systemImage: "link")
+                }
+
+                if let clipboard {
+                    PasteQueueButton(preview: clipboard)
+                        .buttonStyle(.borderedProminent)
+                        .transition(.scale(scale: 0.9).combined(with: .opacity))
                 }
             }
             .controlSize(.large)
             .disabled(model.isSending)
+
+            if clipboard == nil {
+                Text("queue.pasteShortcutHint")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .transition(.opacity)
+            }
         }
-        .padding(24)
+        .padding(ViewMetrics.padding)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(isTargeted ? AnyShapeStyle(.tint.opacity(0.1)) : AnyShapeStyle(.quaternary.opacity(0.35)))
+            RoundedRectangle(cornerRadius: ViewMetrics.zoneCornerRadius, style: .continuous)
+                .fill(
+                    isTargeted
+                        ? AnyShapeStyle(.tint.opacity(ViewMetrics.targetedFillOpacity))
+                        : AnyShapeStyle(.quaternary.opacity(ViewMetrics.idleFillOpacity))
+                )
         }
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: ViewMetrics.zoneCornerRadius, style: .continuous)
                 .strokeBorder(
                     isTargeted ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary),
-                    style: StrokeStyle(lineWidth: isTargeted ? 2 : 1.5, dash: isTargeted ? [] : [8, 6])
+                    style: StrokeStyle(
+                        lineWidth: isTargeted ? ViewMetrics.targetedLineWidth : ViewMetrics.idleLineWidth,
+                        dash: isTargeted ? [] : ViewMetrics.dash
+                    )
                 )
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Drop zone for photos, videos and other files")
+        .accessibilityLabel("queue.dropZoneAccessibilityLabel")
+        .animation(.snappy, value: clipboard)
+        .task {
+            clipboard = await QueueClipboard.preview()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task {
+                clipboard = await QueueClipboard.preview()
+            }
+        }
+    }
+
+    private var iconTile: some View {
+        Image(systemName: isTargeted ? "arrow.down.circle.fill" : "photo.stack")
+            .font(.largeTitle)
+            .imageScale(.large)
+            .foregroundStyle(.tint)
+            .contentTransition(.symbolEffect(.replace))
+            .frame(width: ViewMetrics.iconTileSize, height: ViewMetrics.iconTileSize)
+            .background(
+                .tint.opacity(ViewMetrics.iconFillOpacity),
+                in: .rect(cornerRadius: ViewMetrics.iconTileCornerRadius, style: .continuous)
+            )
+            .accessibilityHidden(true)
     }
 }
 
@@ -316,7 +463,7 @@ private struct DropHighlight: View {
                     .strokeBorder(.tint, lineWidth: 2)
             }
             .overlay {
-                Label("Release to add", systemImage: "plus.circle.fill")
+                Label("queue.dropTargetedTitle", systemImage: "plus.circle.fill")
                     .font(.headline)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
@@ -338,13 +485,15 @@ private struct FooterBar: View {
 
             if !model.items.isEmpty {
                 Menu("Add More") {
-                    Button("Choose Files…") {
+                    Button("queue.chooseFilesButton") {
                         model.isFilePickerPresented = true
                     }
 
-                    Button("Add Link…") {
+                    Button("queue.addLinkButton") {
                         model.isLinkPromptPresented = true
                     }
+
+                    PasteQueueButton()
                 }
                 .fixedSize()
                 .disabled(model.isSending)
@@ -363,6 +512,31 @@ private struct FooterBar: View {
             .disabled(!model.canSend)
         }
         .controlSize(.large)
+    }
+}
+
+private struct PasteQueueButton: View {
+    @Environment(AppModel.self) private var model
+    /// `nil` shows a plain Paste item, for menus that can't follow the clipboard.
+    var preview: ClipboardPreview?
+
+    var body: some View {
+        Button { [weak model] in
+            Task {
+                guard let model else {
+                    return
+                }
+
+                await QueueClipboard.paste(into: model)
+            }
+        } label: {
+            if let preview {
+                Label(preview.pasteButtonTitle, systemImage: preview.symbolName)
+            } else {
+                Text("queue.pasteButton")
+            }
+        }
+        .help("queue.pasteShortcutTooltip")
     }
 }
 
