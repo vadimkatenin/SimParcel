@@ -4,18 +4,18 @@
 
 **[katenin.dev/simparcel](https://katenin.dev/simparcel)** · [Download](https://github.com/vadimkatenin/SimParcel/releases/latest/download/SimParcel.dmg) · `brew install --cask vadimkatenin/tap/simparcel`
 
-**Drag and drop for the iOS Simulator.** Send photos, videos, Live Photos, contacts, `.app` builds, `.apns` push notifications, deep links and any other file to one simulator or to all running simulators at once.
+**Drag and drop for the iOS Simulator.** Send photos, videos, Live Photos, contacts, `.app` builds, `.apns` push notifications, deep links and any other file to one simulator or to multiple simulators at once.
 
 Xcode 27 replaced Simulator.app with Device Hub, which no longer accepts files dropped from Finder. SimParcel is a small native macOS app that brings that workflow back: pick a simulator, drop your files, click **Send to Simulator**. No terminal, no `xcrun simctl addmedia` by hand.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="Artwork/Screenshot-Dark.png">
-  <img src="Artwork/Screenshot.png" alt="SimParcel window with a queue of an app, a Live Photo, a contact, photos, a video, a PDF, a push payload and a link" width="720">
+  <img src="Artwork/Screenshot.png" alt="SimParcel with a running iPhone and a queue of nine example items, including an app, a Live Photo, and a link" width="720">
 </picture>
 
 ## Features
 
-Drop files or whole folders onto the window, or choose them with **File → Choose Files…** (⌘O):
+Drop files or folders onto the window, choose them with **File → Choose Files…** (⌘O), or paste images, links, and files into the queue with ⌘V.
 
 | You drop | The simulator gets |
 | --- | --- |
@@ -27,12 +27,23 @@ Drop files or whole folders onto the window, or choose them with **File → Choo
 | Web links and deep links | The link, opened (drag it from a browser or use **File → Add Link…**, ⌘L) |
 | Any other file (PDF, JSON, ZIP, …) | A copy in **Files → On My iPhone** |
 
-- Send to one simulator, or choose **All Running Simulators** to send everything to each running simulator at once.
+- Choose **All Running Simulators** for standard devices or **All Booted Canvas Devices** for Xcode previews.
 - Running simulators appear in a separate **Running** section with their iOS version. The remaining simulators are grouped by iOS version below it.
-- A simulator that isn't running starts automatically and opens in Simulator or Xcode 27’s Device Hub.
-- Booted Xcode Canvas devices appear in their own section. Send to one or choose **All Booted Canvas Devices**. Canvas devices are managed by Xcode and never start automatically; open a preview in Xcode, then refresh.
+- A stopped standard simulator starts automatically and opens in Simulator or Xcode 27’s Device Hub.
+- Booted Xcode Canvas devices appear in their own section. Xcode starts them when you open a preview.
 - If a selected Canvas device shuts down, sending stays disabled until that device returns or you choose another target.
 - Items that are sent leave the queue. Items that fail stay there, show the error, and can be retried.
+
+### Simulator panel
+
+Open the panel from the macOS menu bar or from the **Simulators** button in the main window. The menu bar icon shows how many iOS simulators are running, even when the main window is closed.
+
+<img src="Artwork/Simulators-Popover.png" alt="SimParcel simulator panel showing two running devices, recent devices, clipboard paste controls, and Quit All" width="352">
+
+- Start a recent standard simulator or shut down a running device. **Quit All** shuts down running iOS simulators, including booted Canvas devices.
+- Paste a copied image, link, or files directly into a running device.
+- Copy a screenshot of a running simulator or copy a device ID. For running standard simulators, you can also show the device in Device Hub or switch between light and dark appearance. Erasing a standard simulator requires confirmation. With older Xcode versions, **Show Simulator** brings Simulator.app forward.
+- Use **Settings** in the main window to control the menu bar item and opening at login.
 
 ### Push payloads
 
