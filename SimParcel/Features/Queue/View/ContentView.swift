@@ -288,7 +288,9 @@ private struct SimulatorBar: View {
             }
             .help("simulators.management.title")
             .popover(isPresented: $isManagementPresented, arrowEdge: .bottom) {
-                RunningSimulatorsView()
+                RunningSimulatorsView {
+                    isManagementPresented = false
+                }
                     .environment(model)
             }
 

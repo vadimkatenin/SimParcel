@@ -40,6 +40,63 @@ struct AppModelTests {
         #expect(await service.deliveryIDs.isEmpty)
     }
 
+    @Test func followingChangesRefreshesOncePerChange() async throws {
+        let service = ServiceStub(devices: [try SimulatorFixtures.device(in: .standard)])
+        let model = AppModel(
+            simulatorService: service,
+            selectionStore: SelectionStore(""),
+            changeObserver: ChangeStub(changeCount: 2)
+        )
+
+        await model.followSimulatorChanges()
+
+        #expect(await service.inventoryReads == 3)
+        #expect(model.managedRunningDevices.count == 1)
+    }
+
+    @Test func rowActionsCopyToClipboardAndToggleAppearance() async throws {
+        let device = try SimulatorFixtures.device(in: .standard)
+        let service = ServiceStub(devices: [device])
+        let clipboard = ClipboardStub()
+        let model = AppModel(simulatorService: service, selectionStore: SelectionStore(device.id), clipboardWriter: clipboard)
+        await model.refreshDevices()
+
+        await model.copyScreenshot(of: device)
+        #expect(clipboard.image == ServiceStub.screenshot)
+        #expect(model.simulatorPanelStatus == .success(String(localized: "simulators.management.screenshotCopied")))
+        #expect(model.simulatorPanelStatusDeviceID == device.id)
+
+        await model.toggleAppearance(of: device)
+        #expect(model.simulatorPanelStatus == .success(String(localized: "simulators.management.darkAppearanceOn")))
+
+        model.copyIdentifier(of: device)
+        #expect(clipboard.text == device.udid)
+        #expect(model.simulatorPanelStatus == .success(String(localized: "simulators.management.udidCopied")))
+    }
+
+    @Test func eraseRestartsRunningDeviceAndSkipsCanvasDevices() async throws {
+        let device = try SimulatorFixtures.device(in: .standard)
+        let canvas = try SimulatorFixtures.device(in: .previews)
+        let service = ServiceStub(devices: [device, canvas])
+        let model = AppModel(simulatorService: service, selectionStore: SelectionStore(device.id))
+        await model.refreshDevices()
+
+        model.requestErase(of: canvas)
+        #expect(model.deviceToErase == nil)
+        await model.eraseSimulator(canvas)
+        #expect(await service.erasedIDs.isEmpty)
+
+        model.requestErase(of: device)
+        #expect(model.deviceToErase == device)
+        await model.eraseSimulator(device)
+
+        #expect(model.deviceToErase == nil)
+        #expect(await service.shutdownIDs == [device.id])
+        #expect(await service.erasedIDs == [device.id])
+        #expect(await service.shownIDs == [device.id])
+        #expect(model.simulatorPanelStatus == .success(String(localized: "simulators.management.erased")))
+    }
+
     @Test(arguments: ["lastUsedAt", "lastBootedAt"])
     func recentPanelDevicesUseLastUsedTimeAndExcludeRunningDevices(timestampKey: String) async throws {
         let fixture = try SimulatorFixtures.response(for: .standard)
@@ -361,8 +418,37 @@ struct AppModelTests {
         }
     }
 
+    private struct ChangeStub: SimulatorChangeObserving {
+        let changeCount: Int
+
+        func changes() -> AsyncStream<Void> {
+            let (changes, continuation) = AsyncStream.makeStream(of: Void.self)
+            for _ in 0..<changeCount {
+                continuation.yield()
+            }
+
+            continuation.finish()
+            return changes
+        }
+    }
+
+    private final class ClipboardStub: ClipboardWriting {
+        private(set) var text: String?
+        private(set) var image: Data?
+
+        func copy(_ text: String) {
+            self.text = text
+        }
+
+        func copyImage(png: Data) {
+            image = png
+        }
+    }
+
     private actor ServiceStub: SimulatorServicing {
+        static let screenshot = Data([0x89, 0x50, 0x4E, 0x47])
         private var devices: [SimulatorDevice]
+        private var appearance = SimulatorAppearance.light
         private var listingFails = false
         private var previewListingFails = false
         private var openingFails = false
@@ -371,12 +457,16 @@ struct AppModelTests {
         private(set) var deliveryIDs: [String] = []
         private(set) var deliveredURLs: [URL] = []
         private(set) var shutdownIDs: [String] = []
+        private(set) var shownIDs: [String] = []
+        private(set) var erasedIDs: [String] = []
+        private(set) var inventoryReads = 0
 
         init(devices: [SimulatorDevice]) {
             self.devices = devices
         }
 
         func deviceInventory() async -> SimulatorDeviceSet.Inventory {
+            inventoryReads += 1
             let standard: Result<[SimulatorDevice], Error> = listingFails
                 ? .failure(SimulatorServiceError.invalidResponse)
                 : .success(devices.filter { $0.deviceSet == .standard })
@@ -399,6 +489,8 @@ struct AppModelTests {
             if openingFails {
                 throw SimulatorServiceError.commandFailed("Could not open Device Hub.")
             }
+
+            shownIDs.append(device.id)
         }
 
         func shutdown(_ device: SimulatorDevice) async throws {
@@ -417,6 +509,19 @@ struct AppModelTests {
 
             deliveryIDs.append(device.id)
             deliveredURLs.append(contentsOf: item.urls)
+        }
+
+        func screenshot(of device: SimulatorDevice) async throws -> Data {
+            Self.screenshot
+        }
+
+        func toggleAppearance(of device: SimulatorDevice) async throws -> SimulatorAppearance {
+            appearance = appearance.toggled
+            return appearance
+        }
+
+        func erase(_ device: SimulatorDevice) async throws {
+            erasedIDs.append(device.id)
         }
 
         func failListing(_ fails: Bool) {

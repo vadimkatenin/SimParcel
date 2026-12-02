@@ -5,6 +5,7 @@ struct RunningSimulatorsView: View {
     @State private var clipboard: ClipboardPreview?
     let onOpenWindow: (() -> Void)?
     let onOpenSettings: (() -> Void)?
+    let onDismiss: (() -> Void)?
 
     private enum ViewMetrics {
         static let panelWidth: CGFloat = 352
@@ -19,9 +20,14 @@ struct RunningSimulatorsView: View {
         static let scrollHeight: CGFloat = 318
     }
 
-    init(onOpenWindow: (() -> Void)? = nil, onOpenSettings: (() -> Void)? = nil) {
+    init(
+        onOpenWindow: (() -> Void)? = nil,
+        onOpenSettings: (() -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil
+    ) {
         self.onOpenWindow = onOpenWindow
         self.onOpenSettings = onOpenSettings
+        self.onDismiss = onDismiss
         _clipboard = State(initialValue: QueueClipboard.typePreview())
     }
 
@@ -66,6 +72,23 @@ struct RunningSimulatorsView: View {
         }
         .onDisappear { [weak model] in
             model?.clearSimulatorPanelFeedback()
+        }
+        .confirmationDialog(
+            eraseTitle,
+            isPresented: isEraseConfirmationPresented,
+            presenting: model.deviceToErase
+        ) { device in
+            Button("simulators.management.eraseConfirmButton", role: .destructive) {
+                run { model in
+                    await model.eraseSimulator(device)
+                }
+            }
+
+            Button("cancel", role: .cancel) {
+                model.cancelErase()
+            }
+        } message: { _ in
+            Text("simulators.management.eraseMessage")
         }
     }
 
@@ -131,6 +154,20 @@ struct RunningSimulatorsView: View {
         return items
     }
 
+    private var eraseTitle: String {
+        String(format: String(localized: "simulators.management.eraseTitle"), model.deviceToErase?.name ?? "")
+    }
+
+    private var isEraseConfirmationPresented: Binding<Bool> {
+        Binding {
+            model.deviceToErase != nil
+        } set: { [weak model] isPresented in
+            if !isPresented {
+                model?.cancelErase()
+            }
+        }
+    }
+
     private var animationState: [String] {
         let rows = (model.managedRunningDevices + model.recentlyOpenedSimulators).map {
             "\($0.id):\($0.isBooted):\(model.isWorking(on: $0))"
@@ -164,14 +201,11 @@ struct RunningSimulatorsView: View {
                         subtitle: subtitle(for: device, among: shown),
                         status: model.simulatorPanelStatusDeviceID == device.id ? model.simulatorPanelStatus : .idle,
                         showsPaste: clipboard != nil && device.isBooted,
-                        canPaste: model.canUseSimulator(device),
+                        canUse: model.canUseSimulator(device),
                         canToggle: device.isBooted ? model.canShutDownSimulator(device) : model.canUseSimulator(device),
                         isWorking: model.isWorking(on: device),
-                        onPaste: {
-                            paste(to: device)
-                        },
-                        onToggle: {
-                            toggle(device)
+                        onAction: { action in
+                            perform(action, on: device)
                         }
                     )
                     .transition(.opacity)
@@ -200,22 +234,62 @@ struct RunningSimulatorsView: View {
         }
     }
 
-    private func paste(to device: SimulatorDevice) {
-        let contents = QueueClipboard.snapshot()
-        Task { [weak model] in
-            await model?.pasteClipboard(contents, to: device)
+    private func perform(_ action: DeviceRowAction, on device: SimulatorDevice) {
+        switch action {
+        case .open:
+            if device.isBooted {
+                onDismiss?()
+            }
+
+            run { model in
+                await model.openManagedSimulator(device)
+            }
+        case .paste:
+            let contents = QueueClipboard.snapshot()
+            run { model in
+                await model.pasteClipboard(contents, to: device)
+            }
+        case .toggle:
+            run { model in
+                if device.isBooted {
+                    await model.shutdownSimulators(device)
+                } else {
+                    await model.openManagedSimulator(device)
+                }
+            }
+        case .copyScreenshot:
+            run { model in
+                await model.copyScreenshot(of: device)
+            }
+        case .toggleAppearance:
+            run { model in
+                await model.toggleAppearance(of: device)
+            }
+        case .copyIdentifier:
+            model.copyIdentifier(of: device)
+        case .erase:
+            model.requestErase(of: device)
         }
     }
 
-    private func toggle(_ device: SimulatorDevice) {
+    private func run(_ operation: @escaping @MainActor (AppModel) async -> Void) {
         Task { [weak model] in
-            if device.isBooted {
-                await model?.shutdownSimulators(device)
-            } else {
-                await model?.openManagedSimulator(device)
+            if let model {
+                await operation(model)
             }
         }
     }
+}
+
+private enum DeviceRowAction {
+    /// Starts a stopped device or brings a running one to the front.
+    case open
+    case paste
+    case toggle
+    case copyScreenshot
+    case toggleAppearance
+    case copyIdentifier
+    case erase
 }
 
 private enum PanelSection {
@@ -418,11 +492,10 @@ private struct DeviceRow: View {
     let subtitle: String
     let status: AppModel.Status
     let showsPaste: Bool
-    let canPaste: Bool
+    let canUse: Bool
     let canToggle: Bool
     let isWorking: Bool
-    let onPaste: () -> Void
-    let onToggle: () -> Void
+    let onAction: (DeviceRowAction) -> Void
 
     private enum ViewMetrics {
         static let spacing: CGFloat = 10
@@ -436,20 +509,7 @@ private struct DeviceRow: View {
 
     var body: some View {
         HStack(spacing: ViewMetrics.spacing) {
-            DeviceTile(symbolName: device.symbolName, isRunning: device.isBooted, isWorking: isWorking)
-
-            VStack(alignment: .leading, spacing: ViewMetrics.titleSpacing) {
-                Text(device.name)
-                    .font(.callout.weight(.medium))
-                    .lineLimit(1)
-
-                RowSubtitle(subtitle: subtitle, status: status)
-            }
-            .accessibilityElement(children: .combine)
-            .help(device.label)
-            .layoutPriority(1)
-
-            Spacer(minLength: 0)
+            summary
 
             HStack(spacing: ViewMetrics.actionSpacing) {
                 if showsPaste {
@@ -458,6 +518,8 @@ private struct DeviceRow: View {
                 }
 
                 toggleButton
+
+                DeviceActionsMenu(device: device, canUse: canUse, isEmphasized: isHovered, onAction: onAction)
             }
         }
         .padding(.horizontal, ViewMetrics.horizontalPadding)
@@ -474,18 +536,57 @@ private struct DeviceRow: View {
         }
     }
 
+    private var summary: some View {
+        HStack(spacing: ViewMetrics.spacing) {
+            DeviceTile(symbolName: device.symbolName, isRunning: device.isBooted, isWorking: isWorking)
+
+            VStack(alignment: .leading, spacing: ViewMetrics.titleSpacing) {
+                Text(device.name)
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+
+                RowSubtitle(subtitle: subtitle, status: status)
+            }
+            .layoutPriority(1)
+
+            Spacer(minLength: 0)
+        }
+        .contentShape(.rect)
+        .onTapGesture {
+            if isOpenable {
+                onAction(.open)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isOpenable ? .isButton : [])
+        .accessibilityAction {
+            if isOpenable {
+                onAction(.open)
+            }
+        }
+        .help(device.label)
+    }
+
+    private var isOpenable: Bool {
+        device.deviceSet == .standard && canUse
+    }
+
     private var pasteButton: some View {
-        Button(action: onPaste) {
+        Button {
+            onAction(.paste)
+        } label: {
             Image(systemName: "doc.on.clipboard")
         }
         .buttonStyle(PanelIconButtonStyle(tint: .accentColor, isEmphasized: isHovered))
-        .disabled(!canPaste)
+        .disabled(!canUse)
         .help("simulators.management.pasteHint")
         .accessibilityLabel(formattedLabel("simulators.management.pasteAccessibilityLabel"))
     }
 
     private var toggleButton: some View {
-        Button(action: onToggle) {
+        Button {
+            onAction(.toggle)
+        } label: {
             Image(systemName: device.isBooted ? "stop.fill" : "play.fill")
                 .contentTransition(.symbolEffect(.replace))
                 .opacity(isWorking ? 0 : 1)
@@ -507,6 +608,66 @@ private struct DeviceRow: View {
 
     private func formattedLabel(_ key: String.LocalizationValue) -> String {
         String(format: String(localized: key), device.name, subtitle)
+    }
+}
+
+private struct DeviceActionsMenu: View {
+    let device: SimulatorDevice
+    let canUse: Bool
+    let isEmphasized: Bool
+    let onAction: (DeviceRowAction) -> Void
+
+    var body: some View {
+        Menu {
+            if device.isBooted {
+                runningActions
+
+                Divider()
+            }
+
+            Button("simulators.management.copyIdentifierButton", systemImage: "number") {
+                onAction(.copyIdentifier)
+            }
+
+            if device.deviceSet == .standard {
+                Divider()
+
+                Button("simulators.management.eraseButton", systemImage: "trash", role: .destructive) {
+                    onAction(.erase)
+                }
+                .disabled(!canUse)
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(PanelIconButtonStyle(tint: .primary, isEmphasized: isEmphasized))
+        .fixedSize()
+        .help("simulators.management.moreActionsHint")
+        .accessibilityLabel(String(format: String(localized: "simulators.management.moreActionsAccessibilityLabel"), device.name))
+    }
+
+    @ViewBuilder
+    private var runningActions: some View {
+        if device.deviceSet == .standard {
+            Button("simulators.management.bringToFrontButton", systemImage: "macwindow") {
+                onAction(.open)
+            }
+            .disabled(!canUse)
+        }
+
+        Button("simulators.management.copyScreenshotButton", systemImage: "camera") {
+            onAction(.copyScreenshot)
+        }
+        .disabled(!canUse)
+
+        if device.deviceSet == .standard {
+            Button("simulators.management.toggleAppearanceButton", systemImage: "circle.lefthalf.filled") {
+                onAction(.toggleAppearance)
+            }
+            .disabled(!canUse)
+        }
     }
 }
 

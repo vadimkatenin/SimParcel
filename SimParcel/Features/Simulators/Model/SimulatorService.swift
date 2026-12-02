@@ -52,6 +52,33 @@ struct SimulatorService: SimulatorServicing {
         _ = try await simctl(["shutdown", device.udid], in: device.deviceSet)
     }
 
+    func screenshot(of device: SimulatorDevice) async throws -> Data {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+        }
+
+        let file = folder.appendingPathComponent("Screenshot.png")
+        _ = try await simctl(["io", device.udid, "screenshot", "--type=png", file.path], in: device.deviceSet)
+        return try Data(contentsOf: file)
+    }
+
+    func toggleAppearance(of device: SimulatorDevice) async throws -> SimulatorAppearance {
+        let output = try await simctl(["ui", device.udid, "appearance"], in: device.deviceSet)
+        let value = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let appearance = SimulatorAppearance(rawValue: value) else {
+            throw SimulatorServiceError.appearanceUnsupported
+        }
+
+        _ = try await simctl(["ui", device.udid, "appearance", appearance.toggled.rawValue], in: device.deviceSet)
+        return appearance.toggled
+    }
+
+    func erase(_ device: SimulatorDevice) async throws {
+        _ = try await simctl(["erase", device.udid], in: device.deviceSet)
+    }
+
     /// Sends a queue item with the `simctl` command for its kind.
     func send(_ item: QueueItem, to device: SimulatorDevice) async throws {
         // simctl crashes instead of reporting an error when a file is missing.

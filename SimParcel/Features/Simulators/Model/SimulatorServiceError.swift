@@ -6,6 +6,7 @@ enum SimulatorServiceError: LocalizedError {
     case canvasDeviceUnavailable
     case canvasManagedByXcode
     case applicationMissing(String)
+    case appearanceUnsupported
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +20,8 @@ enum SimulatorServiceError: LocalizedError {
             String(localized: "simulators.canvas.managedHint")
         case .applicationMissing(let path):
             String(format: String(localized: "simulators.applicationMissingError"), path)
+        case .appearanceUnsupported:
+            String(localized: "simulators.appearanceUnsupportedError")
         }
     }
 }

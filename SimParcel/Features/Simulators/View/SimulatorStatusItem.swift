@@ -8,11 +8,13 @@ final class SimulatorStatusItem: NSObject, NSPopoverDelegate {
     private var makePanel: (() -> NSViewController)?
     private var localEventMonitor: Any?
     private var outsideClickMonitor: Any?
+    private var followTask: Task<Void, Never>?
 
     private static let mouseDownEvents: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
     private static let escapeKeyCode: UInt16 = 53
 
     /// Builds a new panel on each open, so polling stops when it closes.
+    /// While visible, follows device changes to show the running count.
     func setVisible(
         _ isVisible: Bool,
         model: AppModel,
@@ -22,6 +24,8 @@ final class SimulatorStatusItem: NSObject, NSPopoverDelegate {
         if !isVisible {
             popover.performClose(nil)
             removeEventMonitors()
+            followTask?.cancel()
+            followTask = nil
             if let item {
                 NSStatusBar.system.removeStatusItem(item)
                 self.item = nil
@@ -35,17 +39,19 @@ final class SimulatorStatusItem: NSObject, NSPopoverDelegate {
             return
         }
 
-        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        let title = String(localized: "simulators.management.title")
+        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let icon = NSImage(named: "MenuBarIcon")
         icon?.isTemplate = true
-        icon?.accessibilityDescription = title
+        icon?.accessibilityDescription = String(localized: "simulators.management.title")
         statusItem.button?.image = icon
-        statusItem.button?.setAccessibilityLabel(title)
-        statusItem.button?.toolTip = title
+        statusItem.button?.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
         statusItem.button?.target = self
         statusItem.button?.action = #selector(togglePopover)
         item = statusItem
+        showRunningCount(of: model, in: statusItem)
+        followTask = Task { [weak model] in
+            await model?.followSimulatorChanges()
+        }
 
         makePanel = { [weak self] in
             let panel = RunningSimulatorsView(
@@ -54,6 +60,9 @@ final class SimulatorStatusItem: NSObject, NSPopoverDelegate {
                 },
                 onOpenSettings: {
                     self?.closeAndRun(openSettings)
+                },
+                onDismiss: {
+                    self?.popover.performClose(nil)
                 }
             )
             .environment(model)
@@ -105,6 +114,30 @@ final class SimulatorStatusItem: NSObject, NSPopoverDelegate {
         }
     }
 
+    private func showRunningCount(of model: AppModel, in statusItem: NSStatusItem) {
+        let itemID = ObjectIdentifier(statusItem)
+        let count = withObservationTracking {
+            model.managedRunningDevices.count
+        } onChange: { [weak self, weak model] in
+            Task { @MainActor in
+                guard let self, let model, let item = self.item, ObjectIdentifier(item) == itemID else {
+                    return
+                }
+
+                self.showRunningCount(of: model, in: item)
+            }
+        }
+
+        let title = String(localized: "simulators.management.title")
+        let label = count > 0
+            ? String(format: String(localized: "simulators.management.menuBarRunningLabel"), title, count)
+            : title
+        statusItem.button?.title = count > 0 ? count.formatted() : ""
+        statusItem.button?.imagePosition = count > 0 ? .imageLeading : .imageOnly
+        statusItem.button?.setAccessibilityLabel(label)
+        statusItem.button?.toolTip = label
+    }
+
     private func closeAndRun(_ action: @escaping () -> Void) {
         popover.performClose(nil)
         Task { @MainActor in
@@ -114,7 +147,8 @@ final class SimulatorStatusItem: NSObject, NSPopoverDelegate {
 
     private func handleLocalEvent(_ event: NSEvent) -> NSEvent? {
         let targetsStatusItem = event.window === item?.button?.window
-        let targetsPopover = event.window === popover.contentViewController?.view.window
+        let popoverWindow = popover.contentViewController?.view.window
+        let targetsPopover = event.window === popoverWindow || event.window?.sheetParent === popoverWindow
         if event.type == .keyDown {
             guard event.keyCode == Self.escapeKeyCode, targetsStatusItem || targetsPopover else {
                 return event

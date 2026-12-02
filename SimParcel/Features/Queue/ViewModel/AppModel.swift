@@ -63,6 +63,8 @@ final class AppModel {
     /// The panel row that `simulatorPanelStatus` describes.
     private(set) var simulatorPanelStatusDeviceID: SimulatorDevice.ID?
     private(set) var hasLoadedRunningSimulators = false
+    /// Set while the erase confirmation shows.
+    private(set) var deviceToErase: SimulatorDevice?
     private(set) var simulatorShutdownError: SimulatorManagementError?
     private(set) var sendingItemID: QueueItem.ID?
     private(set) var completedSteps = 0
@@ -76,6 +78,8 @@ final class AppModel {
     private let simulatorService: any SimulatorServicing
     private let selectionStore: any SimulatorSelectionStoring
     private let launchHistory: any LaunchHistoryStoring
+    private let changeObserver: any SimulatorChangeObserving
+    private let clipboardWriter: any ClipboardWriting
     private let clipboardDirectory = FileManager.default.temporaryDirectory
         .appendingPathComponent("SimParcel-Clipboard-\(UUID().uuidString)", isDirectory: true)
     private var pendingQueueAdditions = 0
@@ -280,11 +284,15 @@ final class AppModel {
     init(
         simulatorService: any SimulatorServicing = SimulatorService(),
         selectionStore: any SimulatorSelectionStoring = UserDefaults.standard,
-        launchHistory: any LaunchHistoryStoring = UserDefaults.standard
+        launchHistory: any LaunchHistoryStoring = UserDefaults.standard,
+        changeObserver: any SimulatorChangeObserving = SimulatorDeviceWatcher(),
+        clipboardWriter: any ClipboardWriting = SystemClipboard()
     ) {
         self.simulatorService = simulatorService
         self.selectionStore = selectionStore
         self.launchHistory = launchHistory
+        self.changeObserver = changeObserver
+        self.clipboardWriter = clipboardWriter
         selectedDeviceID = selectionStore.selectedSimulatorID
         asksForPreferences = !launchHistory.hasCompletedSetup
         if !launchHistory.hasCompletedSetup && !launchHistory.hasUsedEarlierVersion {
@@ -332,6 +340,7 @@ final class AppModel {
         simulatorPanelStatus = .idle
         simulatorPanelStatusDeviceID = nil
         simulatorShutdownError = nil
+        deviceToErase = nil
     }
 
     func refreshDevices(preservingStatus: Bool = false) async {
@@ -419,6 +428,14 @@ final class AppModel {
         }
     }
 
+    /// Runs until the task is cancelled.
+    func followSimulatorChanges() async {
+        await pollSimulators()
+        for await _ in changeObserver.changes() {
+            await pollSimulators()
+        }
+    }
+
     /// Shuts down the selected device, or the current set of running iOS devices when no device is supplied.
     func shutdownSimulators(_ device: SimulatorDevice? = nil) async {
         guard device.map(canShutDownSimulator) ?? canQuitAllSimulators else {
@@ -478,6 +495,71 @@ final class AppModel {
 
         await withManagedSimulator(device, failure: String(localized: "simulators.management.openDeviceError")) { current in
             try await simulatorService.show(current)
+        }
+    }
+
+    func copyScreenshot(of device: SimulatorDevice) async {
+        guard device.isBooted else {
+            return
+        }
+
+        await withManagedSimulator(device, failure: String(localized: "simulators.management.screenshotFailure")) { current in
+            let png = try await simulatorService.screenshot(of: current)
+            clipboardWriter.copyImage(png: png)
+            simulatorPanelStatus = .success(String(localized: "simulators.management.screenshotCopied"))
+        }
+    }
+
+    func toggleAppearance(of device: SimulatorDevice) async {
+        guard device.isBooted, device.deviceSet == .standard else {
+            return
+        }
+
+        await withManagedSimulator(device, failure: String(localized: "simulators.management.appearanceFailure")) { current in
+            let appearance = try await simulatorService.toggleAppearance(of: current)
+            simulatorPanelStatus = .success(appearance == .dark
+                ? String(localized: "simulators.management.darkAppearanceOn")
+                : String(localized: "simulators.management.lightAppearanceOn"))
+        }
+    }
+
+    func copyIdentifier(of device: SimulatorDevice) {
+        clipboardWriter.copy(device.udid)
+        simulatorShutdownError = nil
+        simulatorPanelStatus = .success(String(localized: "simulators.management.udidCopied"))
+        simulatorPanelStatusDeviceID = device.id
+    }
+
+    func requestErase(of device: SimulatorDevice) {
+        guard device.deviceSet == .standard, canUseSimulator(device) else {
+            return
+        }
+
+        deviceToErase = device
+    }
+
+    func cancelErase() {
+        deviceToErase = nil
+    }
+
+    /// A running device is shut down first and started again afterwards.
+    func eraseSimulator(_ device: SimulatorDevice) async {
+        deviceToErase = nil
+        guard device.deviceSet == .standard else {
+            return
+        }
+
+        await withManagedSimulator(device, failure: String(localized: "simulators.management.eraseFailure")) { current in
+            if current.isBooted {
+                try await simulatorService.shutdown(current)
+            }
+
+            try await simulatorService.erase(current)
+            if current.isBooted {
+                try await simulatorService.show(current)
+            }
+
+            simulatorPanelStatus = .success(String(localized: "simulators.management.erased"))
         }
     }
 
