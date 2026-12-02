@@ -1,7 +1,7 @@
 import ServiceManagement
 import SwiftUI
 
-/// The menu bar and login switches, shared by Settings and What's New.
+/// Appearance and login preferences shared by Settings and onboarding.
 struct PreferencesCard: View {
     enum Layout {
         case detailed
@@ -10,6 +10,7 @@ struct PreferencesCard: View {
     }
 
     @AppStorage(AppPreferenceKey.showsMenuBarItem) private var showsMenuBarItem = true
+    @AppStorage(AppPreferenceKey.hidesDockIcon) private var hidesDockIcon = false
     @State private var loginItem = LoginItemSettings()
     var layout = Layout.detailed
 
@@ -39,6 +40,11 @@ struct PreferencesCard: View {
                 Divider()
                     .padding(.leading, ViewMetrics.dividerInset)
 
+                dockRow
+
+                Divider()
+                    .padding(.leading, ViewMetrics.dividerInset)
+
                 loginRow
                 loginNotice
             }
@@ -48,13 +54,16 @@ struct PreferencesCard: View {
             VStack(spacing: ViewMetrics.tileSpacing) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: ViewMetrics.tileSpacing) {
-                        compactTiles
+                        compactAppearanceTiles
                     }
 
                     VStack(spacing: ViewMetrics.tileSpacing) {
-                        compactTiles
+                        compactAppearanceTiles
                     }
                 }
+
+                loginRow
+                    .modifier(PreferenceCardBackground())
 
                 loginNotice
             }
@@ -62,11 +71,11 @@ struct PreferencesCard: View {
     }
 
     @ViewBuilder
-    private var compactTiles: some View {
+    private var compactAppearanceTiles: some View {
         menuBarRow
             .modifier(PreferenceCardBackground())
 
-        loginRow
+        dockRow
             .modifier(PreferenceCardBackground())
     }
 
@@ -92,6 +101,22 @@ struct PreferencesCard: View {
             tint: .green,
             isOn: $loginItem.isEnabled
         )
+    }
+
+    private var dockRow: some View {
+        PreferenceRow(
+            title: "settings.hideDockToggle",
+            description: showsMenuBarItem ? "settings.hideDockDescription" : "settings.hideDockRequirement",
+            showsDescription: layout == .detailed,
+            icon: Image(systemName: "dock.rectangle"),
+            tint: .purple,
+            isOn: Binding(
+                get: { showsMenuBarItem && hidesDockIcon },
+                set: { hidesDockIcon = $0 }
+            )
+        )
+        .disabled(!showsMenuBarItem)
+        .help(showsMenuBarItem ? "settings.hideDockDescription" : "settings.hideDockRequirement")
     }
 
     @ViewBuilder

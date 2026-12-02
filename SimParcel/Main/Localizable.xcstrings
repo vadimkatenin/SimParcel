@@ -328,6 +328,39 @@
         }
       }
     },
+    "settings.hideDockDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide the Dock icon when the last window closes."
+          }
+        }
+      }
+    },
+    "settings.hideDockRequirement" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn on Show in menu bar to hide the Dock icon."
+          }
+        }
+      }
+    },
+    "settings.hideDockToggle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide Dock icon"
+          }
+        }
+      }
+    },
     "settings.launchAtLoginDescription" : {
       "extractionState" : "manual",
       "localizations" : {
