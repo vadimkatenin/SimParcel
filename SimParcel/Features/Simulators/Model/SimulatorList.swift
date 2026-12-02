@@ -1,95 +1,5 @@
 import Foundation
 
-struct SimulatorRuntime: Hashable, Comparable, Sendable {
-    let platform: String
-    let version: [Int]
-
-    init(platform: String, version: [Int]) {
-        self.platform = platform
-        self.version = version
-    }
-
-    /// Parses the version before an optional model suffix, as in `iOS-27-2-iPhone19-4`.
-    init?(identifier: String) {
-        let prefix = "com.apple.CoreSimulator.SimRuntime."
-        guard identifier.hasPrefix(prefix) else {
-            return nil
-        }
-
-        let components = identifier.dropFirst(prefix.count).split(separator: "-")
-
-        let version = components.dropFirst()
-            .map { Int($0) }
-            .prefix { $0 != nil }
-            .compactMap { $0 }
-
-        guard let platform = components.first, !version.isEmpty else {
-            return nil
-        }
-
-        self.init(platform: String(platform), version: version)
-    }
-
-    var name: String {
-        version.isEmpty ? platform : "\(platform) \(version.map(String.init).joined(separator: "."))"
-    }
-
-    static func < (lhs: SimulatorRuntime, rhs: SimulatorRuntime) -> Bool {
-        if lhs.platform != rhs.platform {
-            return lhs.platform < rhs.platform
-        }
-
-        return lhs.version.lexicographicallyPrecedes(rhs.version)
-    }
-}
-
-struct SimulatorDevice: Identifiable, Hashable, Sendable {
-    let udid: String
-    let name: String
-    let runtime: SimulatorRuntime
-    let isBooted: Bool
-    let dataPath: String?
-    let deviceSet: SimulatorDeviceSet
-
-    init(
-        id: String,
-        name: String,
-        runtime: SimulatorRuntime,
-        isBooted: Bool,
-        dataPath: String?,
-        deviceSet: SimulatorDeviceSet = .standard
-    ) {
-        self.udid = id
-        self.name = name
-        self.runtime = runtime
-        self.isBooted = isBooted
-        self.dataPath = dataPath
-        self.deviceSet = deviceSet
-    }
-
-    // Preserve existing saved simulator selections; preview IDs belong to a separate set.
-    var id: String {
-        deviceSet == .previews ? "previews:\(udid)" : udid
-    }
-
-    var label: String {
-        "\(name) · \(runtime.name)" + (deviceSet == .previews ? " · \(udid.suffix(6))" : "")
-    }
-
-    var symbolName: String {
-        name.localizedCaseInsensitiveContains("iPad") ? "ipad" : "iphone"
-    }
-}
-
-struct SimulatorRuntimeGroup: Identifiable, Hashable, Sendable {
-    let runtime: SimulatorRuntime
-    let devices: [SimulatorDevice]
-
-    var id: SimulatorRuntime {
-        runtime
-    }
-}
-
 enum SimulatorList {
     /// Platforms whose simulators have a Photos library that `simctl addmedia` can write to.
     static let supportedPlatforms: Set<String> = ["iOS"]
@@ -111,7 +21,9 @@ enum SimulatorList {
                     runtime: runtime,
                     isBooted: device.state == "Booted",
                     dataPath: device.dataPath,
-                    deviceSet: deviceSet
+                    deviceSet: deviceSet,
+                    isShutdown: device.state == "Shutdown",
+                    lastUsedAt: device.lastUsedAt.flatMap(lastUsedDate) ?? device.lastBootedAt.flatMap(lastUsedDate)
                 )
             }
         }
@@ -128,7 +40,8 @@ enum SimulatorList {
                             return $0.isBooted
                         }
 
-                        return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+                        let nameOrder = $0.name.localizedStandardCompare($1.name)
+                        return nameOrder == .orderedSame ? $0.id < $1.id : nameOrder == .orderedAscending
                     }
                 )
             }
@@ -151,6 +64,11 @@ enum SimulatorList {
         return groups.lazy.flatMap(\.devices).first(where: \.isBooted) ?? groups.first?.devices.first
     }
 
+    private static func lastUsedDate(_ value: String) -> Date? {
+        (try? Date.ISO8601FormatStyle().parse(value))
+            ?? (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
+    }
+
     private struct Response: Decodable {
         let devices: [String: [Device]]
     }
@@ -160,5 +78,7 @@ enum SimulatorList {
         let name: String
         let state: String
         let dataPath: String?
+        let lastUsedAt: String?
+        let lastBootedAt: String?
     }
 }

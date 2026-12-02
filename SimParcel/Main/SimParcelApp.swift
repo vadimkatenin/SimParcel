@@ -3,8 +3,11 @@ import SwiftUI
 
 @main
 struct SimParcelApp: App {
+    @Environment(\.openWindow) private var openWindow
     @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
+    @AppStorage(AppPreferenceKey.showsMenuBarItem) private var showsMenuBarItem = true
     @State private var model = AppModel()
+    @State private var statusItem = SimulatorStatusItem()
 
     /// Checks the appcast in Info.plist (`SUFeedURL`) once a day and on demand.
     private let updaterController = SPUStandardUpdaterController(
@@ -16,7 +19,11 @@ struct SimParcelApp: App {
     var body: some Scene {
         Window("SimParcel", id: "main") {
             ContentView()
+                .modifier(SimulatorStatusInstallation(statusItem: statusItem, isVisible: showsMenuBarItem))
                 .environment(model)
+                .onAppear { [weak model] in
+                    appDelegate.model = model
+                }
         }
         .defaultSize(width: 640, height: 580)
         .windowResizability(.contentMinSize)
@@ -25,14 +32,22 @@ struct SimParcelApp: App {
                 CheckForUpdatesButton(updater: updaterController.updater)
             }
 
+            CommandGroup(replacing: .appSettings) {
+                Button("settings.menuItem") { [weak model] in
+                    model?.showSettings()
+                    openWindow(id: "main")
+                }
+                .keyboardShortcut(",")
+            }
+
             CommandGroup(replacing: .newItem) {
-                Button("Choose Files…") {
+                Button("queue.chooseFilesButton") {
                     model.isFilePickerPresented = true
                 }
                 .keyboardShortcut("o")
                 .disabled(model.isSending)
 
-                Button("Add Link…") {
+                Button("queue.addLinkButton") {
                     model.isLinkPromptPresented = true
                 }
                 .keyboardShortcut("l")
@@ -42,9 +57,34 @@ struct SimParcelApp: App {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+private struct SimulatorStatusInstallation: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
+
+    let statusItem: SimulatorStatusItem
+    let isVisible: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: isVisible, initial: true) { [weak statusItem, weak model] _, visible in
+                guard let model else {
+                    return
+                }
+
+                statusItem?.setVisible(
+                    visible,
+                    model: model,
+                    openMainWindow: {
+                        NSApp.activate()
+                        openWindow(id: "main")
+                    },
+                    openSettings: { [weak model] in
+                        model?.showSettings()
+                        NSApp.activate()
+                        openWindow(id: "main")
+                    }
+                )
+            }
     }
 }
 

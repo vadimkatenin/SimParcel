@@ -1,28 +1,5 @@
 import Foundation
 
-enum SimulatorServiceError: LocalizedError {
-    case commandFailed(String)
-    case invalidResponse
-    case canvasDeviceUnavailable
-    case canvasManagedByXcode
-    case applicationMissing(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .commandFailed(let message):
-            message
-        case .invalidResponse:
-            String(localized: "simulators.invalidResponseError")
-        case .canvasDeviceUnavailable:
-            String(localized: "simulators.canvas.unavailableError")
-        case .canvasManagedByXcode:
-            String(localized: "simulators.canvas.managedHint")
-        case .applicationMissing(let path):
-            String(format: String(localized: "simulators.applicationMissingError"), path)
-        }
-    }
-}
-
 struct SimulatorService: SimulatorServicing {
     private let commandRunner: any SimulatorCommandRunning
     private static let invalidMediaMessage = "Photos couldn’t import this file. Check that it is a supported photo or video and isn’t damaged."
@@ -31,11 +8,11 @@ struct SimulatorService: SimulatorServicing {
         self.commandRunner = commandRunner
     }
 
-    /// Lists ordinary devices and only booted Canvas devices; a missing preview set is optional.
-    func availableDevices() async throws -> [SimulatorDevice] {
-        async let standard = devices(in: .standard)
-        async let previews = try? devices(in: .previews)
-        return try await standard + (previews ?? []).filter(\.isBooted)
+    /// Reads each device set independently so an error in one cannot hide the other.
+    func deviceInventory() async -> SimulatorDeviceSet.Inventory {
+        async let standard = deviceListing(in: .standard)
+        async let previews = deviceListing(in: .previews)
+        return await SimulatorDeviceSet.Inventory(standard: standard, previews: previews)
     }
 
     /// Boots the device unless it is already running, then shows it in Simulator.
@@ -60,7 +37,7 @@ struct SimulatorService: SimulatorServicing {
         try? await openSimulatorApp(showing: device)
     }
 
-    /// Starts and opens ordinary simulators while leaving Canvas lifecycle under Xcode control.
+    /// Starts and opens ordinary simulators. Xcode opens Canvas devices.
     func show(_ device: SimulatorDevice) async throws {
         guard device.deviceSet == .standard else {
             throw SimulatorServiceError.canvasManagedByXcode
@@ -68,6 +45,38 @@ struct SimulatorService: SimulatorServicing {
 
         _ = try await simctl(["bootstatus", device.udid, "-b"], in: device.deviceSet)
         try await openSimulatorApp(showing: device)
+    }
+
+    /// Shuts down one iOS device in its own set, preserving its contents and settings.
+    func shutdown(_ device: SimulatorDevice) async throws {
+        _ = try await simctl(["shutdown", device.udid], in: device.deviceSet)
+    }
+
+    func screenshot(of device: SimulatorDevice) async throws -> Data {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+        }
+
+        let file = folder.appendingPathComponent("Screenshot.png")
+        _ = try await simctl(["io", device.udid, "screenshot", "--type=png", file.path], in: device.deviceSet)
+        return try Data(contentsOf: file)
+    }
+
+    func toggleAppearance(of device: SimulatorDevice) async throws -> SimulatorAppearance {
+        let output = try await simctl(["ui", device.udid, "appearance"], in: device.deviceSet)
+        let value = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let appearance = SimulatorAppearance(rawValue: value) else {
+            throw SimulatorServiceError.appearanceUnsupported
+        }
+
+        _ = try await simctl(["ui", device.udid, "appearance", appearance.toggled.rawValue], in: device.deviceSet)
+        return appearance.toggled
+    }
+
+    func erase(_ device: SimulatorDevice) async throws {
+        _ = try await simctl(["erase", device.udid], in: device.deviceSet)
     }
 
     /// Sends a queue item with the `simctl` command for its kind.
@@ -208,6 +217,18 @@ struct SimulatorService: SimulatorServicing {
             return try SimulatorList.parse(output, deviceSet: deviceSet)
         } catch {
             throw SimulatorServiceError.invalidResponse
+        }
+    }
+
+    private func deviceListing(in deviceSet: SimulatorDeviceSet) async -> Result<[SimulatorDevice], Error> {
+        do {
+            let devices = try await devices(in: deviceSet)
+            return .success(deviceSet == .previews ? devices.filter(\.isBooted) : devices)
+        } catch SimulatorServiceError.commandFailed(let message)
+            where deviceSet == .previews && message == "Provided set path does not exist: previews" {
+            return .success([])
+        } catch {
+            return .failure(error)
         }
     }
 
