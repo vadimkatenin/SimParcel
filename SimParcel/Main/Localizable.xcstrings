@@ -1555,7 +1555,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Send an image, link, text, or files from the clipboard straight to any simulator, no window needed."
+            "value" : "Send an image, link, or files from the clipboard straight to a running simulator, no window needed."
           }
         }
       }
