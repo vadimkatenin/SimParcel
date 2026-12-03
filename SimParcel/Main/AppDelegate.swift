@@ -23,6 +23,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model?.discardClipboardFiles()
     }
 
+    /// Requests a foreground reopen before changing the active page.
+    func openMainWindow(showingSettings: Bool, onFailure: @escaping @MainActor @Sendable () -> Void) {
+        showDockIcon()
+
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.addsToRecentItems = false
+        configuration.allowsRunningApplicationSubstitution = false
+        configuration.promptsUserIfNeeded = false
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { [weak self] _, error in
+            guard showingSettings || error != nil else {
+                return
+            }
+
+            Task { @MainActor [weak self] in
+                if showingSettings {
+                    self?.model?.showSettings()
+                }
+
+                if error != nil {
+                    NSApp.activate()
+                    onFailure()
+                }
+            }
+        }
+    }
+
     /// Restores the Dock icon and the standard application menus.
     @discardableResult
     func showDockIcon(in application: NSApplication = .shared) -> Bool {

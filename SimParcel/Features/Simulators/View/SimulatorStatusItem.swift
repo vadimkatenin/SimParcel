@@ -122,7 +122,14 @@ final class SimulatorStatusItem: NSObject, NSPopoverDelegate {
             popover.contentViewController = panel
             popover.contentSize = panel.view.fittingSize
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
+
+            if let window = popover.contentViewController?.view.window {
+                window.collectionBehavior = window.collectionBehavior
+                    .subtracting([.primary, .auxiliary])
+                    .union(.canJoinAllApplications)
+                window.makeKey()
+            }
+
             button.highlight(true)
         }
     }
