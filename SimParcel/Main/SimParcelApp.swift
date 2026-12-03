@@ -100,19 +100,19 @@ private struct SimulatorStatusInstallation: ViewModifier {
 
                 appDelegate.statusItem = statusItem
                 appDelegate.hidesDockIconWhenClosed = configuration == .hideDockWhenClosed
+
+                let reopenWithSwiftUI: @MainActor @Sendable () -> Void = { [openWindow] in
+                    openWindow(id: "main")
+                }
+
                 statusItem.setVisible(
                     configuration != .dockOnly,
                     model: model,
                     openMainWindow: { [weak appDelegate] in
-                        appDelegate?.showDockIcon()
-                        NSApp.activate()
-                        openWindow(id: "main")
+                        appDelegate?.openMainWindow(showingSettings: false, onFailure: reopenWithSwiftUI)
                     },
-                    openSettings: { [weak appDelegate, weak model] in
-                        appDelegate?.showDockIcon()
-                        model?.showSettings()
-                        NSApp.activate()
-                        openWindow(id: "main")
+                    openSettings: { [weak appDelegate] in
+                        appDelegate?.openMainWindow(showingSettings: true, onFailure: reopenWithSwiftUI)
                     }
                 )
             }
