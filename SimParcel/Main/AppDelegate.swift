@@ -2,31 +2,94 @@ import AppKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    weak var model: AppModel?
-    weak var statusItem: SimulatorStatusItem?
-    var hidesDockIconWhenClosed = false
+    let model = AppModel()
+    private let statusItem = SimulatorStatusItem()
+    private let preferences = UserDefaults.standard
+    private var preferenceObserver: (any NSObjectProtocol)?
+    var openMainWindowWithSwiftUI: (@MainActor @Sendable () -> Void)?
+
+    private var hidesDockIconWhenClosed: Bool {
+        preferences.bool(forKey: AppPreferenceKey.hidesDockIcon) && statusItem.isInstalled
+    }
+
+    /// Installs the menu bar item even when macOS launches without a window.
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard let application = notification.object as? NSApplication else {
+            return
+        }
+
+        preferences.register(defaults: [AppPreferenceKey.showsMenuBarItem: true])
+        preferenceObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: preferences,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.applyIconPreferences()
+            }
+        }
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(windowDidBecomeMain(_:)),
+            name: NSWindow.didBecomeMainNotification,
+            object: nil
+        )
+
+        applyIconPreferences(in: application)
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        if hidesDockIconWhenClosed, statusItem?.isInstalled == true {
+        if hidesDockIconWhenClosed {
             sender.setActivationPolicy(.accessory)
         }
 
         return false
     }
 
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows _: Bool) -> Bool {
-        showDockIcon(in: sender)
-        return true
-    }
-
     func applicationWillTerminate(_ notification: Notification) {
-        model?.discardClipboardFiles()
+        if let preferenceObserver {
+            NotificationCenter.default.removeObserver(preferenceObserver)
+        }
+
+        NotificationCenter.default.removeObserver(self)
+        model.discardClipboardFiles()
     }
 
-    /// Requests a foreground reopen before changing the active page.
-    func openMainWindow(showingSettings: Bool, onFailure: @escaping @MainActor @Sendable () -> Void) {
-        showDockIcon()
+    private func applyIconPreferences(in application: NSApplication = .shared) {
+        let showsMenuBarItem = preferences.bool(forKey: AppPreferenceKey.showsMenuBarItem)
+        guard showsMenuBarItem || showDockIcon(in: application) else {
+            return
+        }
 
+        statusItem.setVisible(
+            showsMenuBarItem,
+            model: model,
+            openMainWindow: { [weak self] in
+                self?.openMainWindow(showingSettings: false)
+            },
+            openSettings: { [weak self] in
+                self?.openMainWindow(showingSettings: true)
+            }
+        )
+
+        let hasOpenWindow = application.windows.contains { window in
+            window.canBecomeMain && (window.isVisible || window.isMiniaturized)
+        }
+
+        if hidesDockIconWhenClosed, !hasOpenWindow {
+            application.setActivationPolicy(.accessory)
+        } else {
+            showDockIcon(in: application)
+        }
+    }
+
+    @objc
+    private func windowDidBecomeMain(_ notification: Notification) {
+        showDockIcon()
+    }
+
+    private func openMainWindow(showingSettings: Bool) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.addsToRecentItems = false
         configuration.allowsRunningApplicationSubstitution = false
@@ -38,20 +101,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             Task { @MainActor [weak self] in
                 if showingSettings {
-                    self?.model?.showSettings()
+                    self?.model.showSettings()
                 }
 
-                if error != nil {
+                if error != nil, let openWindow = self?.openMainWindowWithSwiftUI {
+                    openWindow()
+                    self?.showDockIcon()
                     NSApp.activate()
-                    onFailure()
                 }
             }
         }
     }
 
-    /// Restores the Dock icon and the standard application menus.
     @discardableResult
-    func showDockIcon(in application: NSApplication = .shared) -> Bool {
+    private func showDockIcon(in application: NSApplication = .shared) -> Bool {
         application.activationPolicy() == .regular || application.setActivationPolicy(.regular)
     }
 }
