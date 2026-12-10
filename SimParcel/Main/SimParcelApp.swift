@@ -4,11 +4,8 @@ import SwiftUI
 @main
 struct SimParcelApp: App {
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.scenePhase) private var scenePhase
     @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
-    @AppStorage(AppPreferenceKey.showsMenuBarItem) private var showsMenuBarItem = true
-    @AppStorage(AppPreferenceKey.hidesDockIcon) private var hidesDockIcon = false
-    @State private var model = AppModel()
-    @State private var statusItem = SimulatorStatusItem()
 
     /// Checks the appcast in Info.plist (`SUFeedURL`) once a day and on demand.
     private let updaterController = SPUStandardUpdaterController(
@@ -17,23 +14,22 @@ struct SimParcelApp: App {
         userDriverDelegate: nil
     )
 
+    private var model: AppModel {
+        appDelegate.model
+    }
+
     var body: some Scene {
         Window("SimParcel", id: "main") {
             ContentView()
-                .modifier(SimulatorStatusInstallation(
-                    appDelegate: appDelegate,
-                    statusItem: statusItem,
-                    showsMenuBarItem: showsMenuBarItem,
-                    hidesDockIcon: hidesDockIcon
-                ))
                 .environment(model)
-                .onAppear { [weak model] in
-                    appDelegate.model = model
-                    appDelegate.showDockIcon()
-                }
         }
         .defaultSize(width: 640, height: 580)
         .windowResizability(.contentMinSize)
+        .onChange(of: scenePhase, initial: true) { [weak appDelegate, openWindow] in
+            appDelegate?.openMainWindowWithSwiftUI = {
+                openWindow(id: "main")
+            }
+        }
         .commands {
             CommandGroup(after: .appInfo) {
                 CheckForUpdatesButton(updater: updaterController.updater)
@@ -61,61 +57,6 @@ struct SimParcelApp: App {
                 .disabled(model.isSending)
             }
         }
-    }
-}
-
-private struct SimulatorStatusInstallation: ViewModifier {
-    private enum IconConfiguration: Equatable {
-        case dockOnly
-        case dockAndMenuBar
-        case hideDockWhenClosed
-    }
-
-    @Environment(AppModel.self) private var model
-    @Environment(\.openWindow) private var openWindow
-
-    let appDelegate: AppDelegate
-    let statusItem: SimulatorStatusItem
-    let showsMenuBarItem: Bool
-    let hidesDockIcon: Bool
-
-    private var iconConfiguration: IconConfiguration {
-        guard showsMenuBarItem else {
-            return .dockOnly
-        }
-
-        return hidesDockIcon ? .hideDockWhenClosed : .dockAndMenuBar
-    }
-
-    func body(content: Content) -> some View {
-        content
-            .onChange(of: iconConfiguration, initial: true) { [weak appDelegate, weak statusItem, weak model] _, configuration in
-                guard let appDelegate, let statusItem, let model else {
-                    return
-                }
-
-                guard configuration == .hideDockWhenClosed || appDelegate.showDockIcon() else {
-                    return
-                }
-
-                appDelegate.statusItem = statusItem
-                appDelegate.hidesDockIconWhenClosed = configuration == .hideDockWhenClosed
-
-                let reopenWithSwiftUI: @MainActor @Sendable () -> Void = { [openWindow] in
-                    openWindow(id: "main")
-                }
-
-                statusItem.setVisible(
-                    configuration != .dockOnly,
-                    model: model,
-                    openMainWindow: { [weak appDelegate] in
-                        appDelegate?.openMainWindow(showingSettings: false, onFailure: reopenWithSwiftUI)
-                    },
-                    openSettings: { [weak appDelegate] in
-                        appDelegate?.openMainWindow(showingSettings: true, onFailure: reopenWithSwiftUI)
-                    }
-                )
-            }
     }
 }
 
